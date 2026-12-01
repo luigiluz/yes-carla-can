@@ -95,6 +95,10 @@ def _load_tcp(code_dir: str, ckpt_path: str, device: str):
     """Import TCP from ``code_dir`` and load the checkpoint strictly."""
     import torch
 
+    if not code_dir:
+        raise FileNotFoundError(
+            "TCP_CODE_DIR is not set (and no code_dir in --model-config): export TCP_CODE_DIR="
+            "/path/to/Bench2DriveZoo, or start with ./1_up_environment.sh --tcp (see autonomy/README.md)")
     if not os.path.isfile(os.path.join(code_dir, "TCP", "model.py")):
         raise FileNotFoundError(
             f"TCP code not found in '{code_dir}': clone Bench2DriveZoo with "
@@ -135,7 +139,8 @@ class TCPModel(DrivingModel):
                  cameras: tuple = ("left", "front", "right")):
         import torch
 
-        code_dir = os.path.abspath(os.path.expanduser(code_dir or os.environ.get("TCP_CODE_DIR", "")))
+        code_dir = code_dir or os.environ.get("TCP_CODE_DIR", "")
+        code_dir = os.path.abspath(os.path.expanduser(code_dir)) if code_dir else ""
         ckpt = os.path.abspath(os.path.expanduser(ckpt or os.environ.get("TCP_CKPT", "")))
         if planner_type not in PLANNER_TYPES:
             raise ValueError(f"planner_type must be one of {PLANNER_TYPES}")

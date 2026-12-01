@@ -114,6 +114,10 @@ if [[ "${TCP}" -eq 1 ]]; then
     MODEL=tcp
     CARLA_QUALITY="${CARLA_QUALITY:-Epic}"
     CAMERA_RIG="${CAMERA_RIG:-${SCRIPT_DIR}/data/camera_rigs/tcp.json}"
+fi
+
+if [[ "${MODEL}" == "tcp" && -z "${MODEL_CONFIG}" ]]; then
+    # --tcp or --model tcp: check the downloads before starting anything
     TCP_CODE_DIR="${TCP_CODE_DIR:-}"
     TCP_CKPT="${TCP_CKPT:-}"
     if [[ ! -f "${TCP_CODE_DIR}/TCP/model.py" ]]; then
