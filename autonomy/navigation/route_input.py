@@ -10,6 +10,10 @@ same rules as their ``RoutePlanner(4.0, 50.0)``):
 * the car's position is the GNSS fix converted to map coordinates;
 * route points are dropped once the car has come within ``min_distance``
   of a later point (looking at most ``max_distance`` metres ahead);
+* in addition (not in the Bench2Drive agents), points the car has already
+  driven past are dropped even when it passed them more than ``min_distance``
+  away (driver takeover, lane drift): the remaining route then starts at the
+  segment the car is on, so the target is never left behind the car;
 * the target is the second remaining point, its command is the model's
   navigation command, and the point is given in the ego frame
   (forward, right) using the compass heading.
@@ -36,6 +40,26 @@ class RouteInput:
     def position(self, ego: EgoState) -> tuple[float, float]:
         return gps_to_world(ego.lat, ego.lon, self.lat_ref, self.lon_ref)
 
+    @staticmethod
+    def _segment_distance(a, b, pos) -> float:
+        """Distance from ``pos`` to the segment a-b (points as (x, y, ...))."""
+        vx, vy = b[0] - a[0], b[1] - a[1]
+        seg2 = vx * vx + vy * vy
+        t = 0.0 if seg2 == 0 else max(0.0, min(1.0, ((pos[0] - a[0]) * vx + (pos[1] - a[1]) * vy) / seg2))
+        return math.hypot(a[0] + t * vx - pos[0], a[1] + t * vy - pos[1])
+
+    def _drop_passed(self, pos, segments: int = 3):
+        """Drop the points before the nearest of the next ``segments`` segments."""
+        pts = self._points
+        best, best_i = math.inf, 0
+        for i in range(min(segments, len(pts) - 1)):
+            d = self._segment_distance(pts[i], pts[i + 1], pos)
+            if d < best:
+                best, best_i = d, i
+        for _ in range(best_i):
+            if len(pts) > 2:
+                pts.popleft()
+
     def _advance(self, pos):
         pts = self._points
         if len(pts) < 2:
@@ -51,6 +75,7 @@ class RouteInput:
         for _ in range(to_pop):
             if len(pts) > 2:
                 pts.popleft()
+        self._drop_passed(pos)
 
     def update(self, ego: EgoState) -> RouteInfo | None:
         """RouteInfo for the current ego state (None without GNSS or compass)."""
@@ -69,13 +94,7 @@ class RouteInput:
         pts = list(self._points)[: segments + 1]
         if len(pts) == 1:
             return math.hypot(pts[0][0] - pos[0], pts[0][1] - pos[1])
-        best = math.inf
-        for (ax, ay, _), (bx, by, _) in zip(pts, pts[1:]):
-            vx, vy = bx - ax, by - ay
-            seg2 = vx * vx + vy * vy
-            t = 0.0 if seg2 == 0 else max(0.0, min(1.0, ((pos[0] - ax) * vx + (pos[1] - ay) * vy) / seg2))
-            best = min(best, math.hypot(ax + t * vx - pos[0], ay + t * vy - pos[1]))
-        return best
+        return min(self._segment_distance(a, b, pos) for a, b in zip(pts, pts[1:]))
 
     @property
     def upcoming(self) -> list:

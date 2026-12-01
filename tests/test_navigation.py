@@ -156,3 +156,19 @@ def test_navigator_plans_and_replans():
     assert len(planner.calls) == 2 and "off route" in nav.last_event
     nav.route_info(ego_at(110.0, 108.0, 180.0))                   # at the goal
     assert len(planner.calls) == 3 and "goal reached" in nav.last_event
+
+
+def test_route_input_drops_points_passed_beside_the_route():
+    """Driven past a route point more than 4 m away (takeover, lane drift): the target stays ahead."""
+    route = l_shaped_route()
+    ri = RouteInput(route, LAT0, LON0)
+    for x in range(0, 81, 2):                                     # 5 m beside the first road
+        info = ri.update(ego_at(float(x), 5.0, 90.0))
+        assert info.target_point[0] > -0.5, f"target behind the car at x={x}: {info.target_point}"
+    assert info.target_world == (100.0, 0.0)                     # the junction entry, ahead
+
+
+def test_route_input_drop_passed_never_skips_the_segment_the_car_is_on():
+    ri = RouteInput(l_shaped_route(), LAT0, LON0)
+    info = ri.update(ego_at(10.0, 0.0, 90.0))
+    assert info.target_world == (52.0, 0.0)
