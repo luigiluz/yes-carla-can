@@ -2,7 +2,9 @@
 check_receiver.py — Step A2: the receiver splits the camera streams correctly.
 
 Streams the rig from a private CARLA server on veth-s and receives it with the
-real AvtpReceiver on veth-r (through the bridge), then checks per camera:
+real AvtpReceiver on veth-r (through the bridge), ticking at 20 Hz of wall-clock
+time like a real run (--fast ticks as fast as possible, a stress test), then
+checks per camera:
 
   * every packet sent was received, with no loss reported
   * avtp_<camera>.ts was written and ffprobe sees one H.264 video stream with
@@ -37,10 +39,25 @@ def ffprobe(path: str) -> dict:
     return streams[0] if len(streams) == 1 else {"error": out.stderr.strip() or f"{len(streams)} video streams"}
 
 
+def kernel_drops() -> dict:
+    """RX drop counters of the namespace's interfaces and the per-CPU backlog."""
+    drops = {}
+    for dev in ("veth-s-sw", "veth-r-sw", "veth-r", "br0"):
+        try:
+            with open(f"/sys/class/net/{dev}/statistics/rx_dropped") as f:
+                drops[dev] = int(f.read())
+        except OSError:
+            pass
+    with open("/proc/net/softnet_stat") as f:
+        drops["softnet_backlog"] = sum(int(line.split()[1], 16) for line in f)
+    return drops
+
+
 def main():
     parser = base_parser(__doc__)
     parser.add_argument("--rig", default=DEFAULT_RIG)
     parser.add_argument("--seconds", type=float, default=5.0)
+    parser.add_argument("--fast", action="store_true", help="do not pace the ticks to real time")
     args = parser.parse_args()
 
     rig = load_rig(args.rig)
@@ -55,7 +72,12 @@ def main():
         cameras = [RGBCameraSensor(sim.ego, spec, interface="veth-s") for spec in rig]
         sim.actors.extend(c.sensor for c in cameras)
         with open(os.path.join(args.out, "run.log"), "w") as log, contextlib.redirect_stdout(log):
-            sim.tick(round(args.seconds / FIXED_DELTA))
+            next_tick = time.time()
+            for _ in range(round(args.seconds / FIXED_DELTA)):
+                sim.tick()
+                if not args.fast:
+                    next_tick += FIXED_DELTA
+                    time.sleep(max(0.0, next_tick - time.time()))
             time.sleep(1.0)
             for cam in cameras:
                 cam.destroy()          # flushes nothing more; stop sending before closing files
@@ -64,7 +86,8 @@ def main():
             receiver.stop()
 
     stats = receiver.stats
-    report.data = {"receiver": stats, "engine": engine.stats}
+    report.data = {"receiver": stats, "engine": engine.stats, "kernel_drops": kernel_drops()}
+    print(f"  kernel drops: {report.data['kernel_drops']}")
     report.check(set(stats["streams"]) == {c.name for c in rig}, "one stream per rig camera",
                  ", ".join(stats["streams"]))
     for cam in cameras:
