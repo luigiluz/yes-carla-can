@@ -25,7 +25,8 @@ Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
 | Check | Verifies |
 |---|---|
 | `check_camera_rig.py` | Camera poses, resolution, fov and frame rate match the rig; every stream ID arrives on `veth-r` with no sequence gaps and no lost packets |
-| `check_receiver.py` | `AvtpReceiver` splits the streams: no loss, one `avtp_<camera>.ts` per camera that `ffprobe` decodes at the rig's resolution with every frame, and the decision engine gets each camera's data |
+| `check_receiver.py` | Paced at 20 Hz real time (`--fast`: as fast as possible, a stress test). `AvtpReceiver` splits the streams: no loss, one `avtp_<camera>.ts` per camera that `ffprobe` decodes at the rig's resolution with every frame, and the decision engine gets each camera's data |
+| `check_decoding.py` | The decision engine decodes every camera at its frame rate with no errors; each decoded frame matches CARLA's image of that camera (PSNR ≥ 20 dB) and is clearly not another camera's (≥ 8 dB margin). Saves `decoded_stitched.png` |
 
 Notes:
 

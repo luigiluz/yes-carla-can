@@ -221,17 +221,16 @@ class KeyboardSenderControl(object):
 
 
 def start_avtp_receiver(interface, log_dir, video_window, decision_engine,
-                        camera_rig=None, video_stream=None):
+                        cameras, video_stream=None):
     """Start the AVTP receiver feeding the decision engine; None if it fails."""
     from avtp_network.receiver import AvtpReceiver
-    from sensors.camera_rig import load_rig
 
     receiver = AvtpReceiver(
         interface=interface,
         output_dir=log_dir,
         video_window=video_window,
         on_ts_data=decision_engine.on_ts_data,
-        cameras=load_rig(camera_rig),
+        cameras=cameras,
         video_stream=video_stream,
     )
     try:
@@ -398,9 +397,13 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
     decision_engine = None
     receiver = None
     if avtp:
-        decision_engine = DecisionEngine()
+        from sensors.camera_rig import load_rig
+
+        cameras = load_rig(camera_rig)
+        # Decodes every camera's H.264 stream into frames (camera -> decision engine)
+        decision_engine = DecisionEngine(cameras=[c.name for c in cameras])
         receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine,
-                                       camera_rig=camera_rig, video_stream=video_stream)
+                                       cameras=cameras, video_stream=video_stream)
 
     controller = KeyboardSenderControl(can_net, decision_engine=decision_engine)
     scheduled = [f"{name}({int(iv[0] * 1000)}ms)" for name, iv in sorted(controller._msg_timers.items())]
@@ -434,7 +437,8 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                 screen.blit(label_surf, label_rect)
 
             if receiver is not None:
-                draw_avtp_status(screen, status_font, receiver.stats, receiver.is_running(), status_area)
+                draw_avtp_status(screen, status_font, receiver.stats, receiver.is_running(),
+                                 status_area, decision_engine.stats)
 
             pygame.display.flip()
 
@@ -442,12 +446,14 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         # Runs on ESC, SIGTERM (sys.exit) and Ctrl-C: close socket, .ts file and ffplay
         if receiver is not None:
             receiver.stop()
+        if decision_engine is not None:
+            decision_engine.stop()
 
     pygame.quit()
     sys.exit(0)
 
 
-def draw_avtp_status(screen, font, stats, running, area):
+def draw_avtp_status(screen, font, stats, running, area, engine_stats=None):
     """Draw the AVTP receiver status inside ``area`` (top-left, left of the note box)."""
     streams = stats.get("streams", {})
     lines = [
@@ -456,6 +462,9 @@ def draw_avtp_status(screen, font, stats, running, area):
         "loss " + (" | ".join(f"{name} {s['packets_lost']}" for name, s in streams.items())
                    if streams else str(stats["packets_lost"])),
     ]
+    if engine_stats and engine_stats.get("cameras"):
+        lines.append("decoded fps " + " | ".join(
+            f"{name} {cam.get('fps', 0):.0f}" for name, cam in engine_stats["cameras"].items()))
     screen.fill((0, 0, 0), area)
     y = area.top + 4
     for line in lines:

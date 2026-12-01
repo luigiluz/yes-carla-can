@@ -125,12 +125,19 @@ summary. The vehicle controls module calls it on ESC, Ctrl-C and SIGTERM
 
 ### Decision engine: `decision_engine.py`
 
-`DecisionEngine` sits between the stream and the CAN output. Every control
-produced by the keyboard passes through `DecisionEngine.apply(control)` before
-it is sent on the CAN bus. It is currently a **pass-through stub**: it records
-the incoming video data and returns the control unchanged. Perception and
-decision logic (e.g. decoding frames and adjusting throttle/brake/steer) goes
-there.
+`DecisionEngine` sits between the streams and the CAN output.
+
+- **Video in:** each camera's MPEG-TS data is decoded into RGB frames by a
+  `StreamDecoder` (`autonomy/inputs/video.py`) in its own thread: a small TS
+  demuxer extracts the H.264 elementary stream, which PyAV decodes.
+  `DecisionEngine.latest_frame(camera)` returns the most recent frame. The
+  vehicle controls window shows the decoded frames per second of every camera.
+- **Control out:** every control produced by the keyboard passes through
+  `DecisionEngine.apply(control)` before it is sent on the CAN bus. It is still
+  a **pass-through**; driving models that use the frames are added on top.
+
+A lost AVTP packet corrupts the frame it belongs to; decoding recovers at the
+next keyframe (the sender emits one every 5 frames).
 
 ---
 

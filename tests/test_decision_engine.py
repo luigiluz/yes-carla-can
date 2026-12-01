@@ -9,7 +9,7 @@ def test_apply_is_pass_through():
 
 
 def test_on_ts_data_updates_stats_per_camera():
-    engine = DecisionEngine()
+    engine = DecisionEngine(decode_video=False)
     engine.on_ts_data("front", b"\x47" * 188)
     engine.on_ts_data("front", b"\x47" * 376)
     engine.on_ts_data("left", b"\x47" * 188)
