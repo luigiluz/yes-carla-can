@@ -132,6 +132,58 @@ commands are the THROTTLE/STEER/BRAKE frames), `avtp.pcap` and
 - Its driving is imperfect: it weaves slightly on straight roads and may drift
   about one lane wide after a turn.
 
+### Tuning TCP: braking and speed (profiles)
+
+The slow driving and most of the braking are not the network itself but the
+Bench2Drive agent's rules around it, which the adapter reproduces. They are
+configurable with a **profile** (`data/models/tcp_profiles/<name>.json`):
+
+```bash
+./1_up_environment.sh --tcp --tcp-profile flow       # or: TCP_PROFILE=flow
+TCP_TUNING=/path/my_tuning.json ./1_up_environment.sh --tcp   # your own file
+```
+
+| Profile | Changes from `b2d` | Expected behaviour |
+|---|---|---|
+| `b2d` (default) | — | Identical to the Bench2Drive agent: ~1.5 m/s, brakes when either branch says so |
+| `less-braking` | brake only when **both** branches agree, `brake_speed` 0.2, `command_timeout` 0.5 | Fewer stops, same speed |
+| `faster` | cruise ~5 m/s (3 in turns), `command_timeout` 0.5 | Faster, braking as in b2d |
+| `flow` | `less-braking` + `faster` | Smoother urban driving at ~5 m/s |
+| `fast-flow` | `flow` at ~8 m/s (4 in turns) | Fastest; furthest from what TCP was evaluated at |
+
+The vehicle controls log prints `[TCP] profile flow: …` and the status line
+shows `model tcp [flow]`. To make your own, copy `b2d.json` (it lists every
+key) and change values; unknown keys are an error.
+
+| Key (default) | What it does | Where in the code |
+|---|---|---|
+| `brake_merge` (`"max"`) | How the two TCP branches' brakes are combined: `max` either brakes, `both` only when both agree, `ctrl` / `traj` one branch decides | `merge_brake()` called from `TCPModel.step()`, `models/tcp.py` |
+| `binary_brake` (`true`) | Any brake > 0 becomes full brake and cuts the throttle | `limit_control()`, `models/tcp.py` |
+| `brake_speed` (0.4) | Trajectory branch brakes when its predicted speed is below this (m/s) | Bench2DriveZoo `TCP/model.py` `control_pid` (brake line), set on `net.config` |
+| `brake_ratio` (1.1) | ... or when the speed is above this × the predicted speed | same |
+| `slow_speed` (1.5) | Above this speed (m/s) the throttle is limited to `throttle_above_slow_speed` | `limit_control()` |
+| `slow_speed_turning` (1.0), `turning_steer` (0.07) | Same limit while turning (\|steer\| > `turning_steer`) | `limit_control()` |
+| `throttle_above_slow_speed` (0.05) | Throttle above that speed: 0.05 means the car holds ~`slow_speed` | `limit_control()` |
+| `throttle_below_slow_speed` (0.5) | Throttle limit below that speed (acceleration) | `limit_control()` |
+| `max_throttle` (0.75) | Overall throttle limit (merged control and `control_pid`) | `TCPModel.step()`, `net.config` |
+| `alpha` (0.5) | Weight of the trajectory branch vs the control branch in steer/throttle | `TCPModel.step()` |
+| `command_timeout` (0.2) | Older TCP commands are not used: the driver's (idle) control is sent instead. 0.5 helps when TCP is slower than 20 Hz on your GPU | `DecisionEngine.apply()`, `decision_engine.py` |
+
+Things to know when experimenting:
+
+- The **control branch** picks one of 39 discrete actions; action 0 is full
+  brake (`Discrete_Actions_DICT` at the top of Bench2DriveZoo `TCP/model.py`).
+  With `brake_merge: "max"` that alone stops the car; with `"both"` the
+  trajectory branch must agree.
+- Removing the speed cap completely (`throttle_above_slow_speed: 0.75`) is not
+  a profile on purpose: the control branch's actions have a constant throttle
+  (0.7 / 0.3), so the car keeps accelerating. Raise `slow_speed` instead.
+- `brake_merge: "both"` and higher speeds trade safety for flow: TCP may react
+  later to red lights or cars that only one branch noticed, and it was trained
+  and evaluated at the slow speeds of `b2d`.
+- The defaults are verified identical to the original agent
+  (`tools/verify/compare_tcp_reference.sh`).
+
 ### How the adapter works
 
 `models/tcp.py` is our own code (MIT). It imports TCP's network from

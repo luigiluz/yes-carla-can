@@ -1,0 +1,7 @@
+{
+  "_comment": "Cruise at about 5 m/s (18 km/h) instead of 1.5, 3 m/s in turns. Braking as in b2d.",
+  "slow_speed": 5.0,
+  "slow_speed_turning": 3.0,
+  "throttle_below_slow_speed": 0.6,
+  "command_timeout": 0.5
+}

@@ -1,0 +1,9 @@
+{
+  "_comment": "flow at about 8 m/s (29 km/h), 4 m/s in turns: the furthest from the speeds TCP drove at in Bench2Drive.",
+  "brake_merge": "both",
+  "brake_speed": 0.2,
+  "slow_speed": 8.0,
+  "slow_speed_turning": 4.0,
+  "throttle_below_slow_speed": 0.6,
+  "command_timeout": 0.5
+}

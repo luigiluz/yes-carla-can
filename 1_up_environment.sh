@@ -63,6 +63,9 @@ Options:
                   --avtp --camera-rig data/camera_rigs/tcp.json --sync --model tcp.
                   Needs TCP_CODE_DIR and TCP_CKPT (see autonomy/README.md).
                   Press Y in the vehicle controls window to let TCP drive.
+  --tcp-profile <name>
+                  TCP braking/speed profile from data/models/tcp_profiles/:
+                  b2d (default), less-braking, faster, flow, fast-flow.
                   CARLA runs at Epic quality: TCP was trained on Epic images
                   and does not drive on the Low-quality render.
   --model <name>  Driving model run by the decision engine in the vehicle
@@ -85,6 +88,8 @@ Environment variables:
   CARLA_QUALITY         CARLA rendering quality: Low (default) or Epic (default with --tcp)
   TCP_CODE_DIR          Bench2DriveZoo checkout, branch tcp/admlp (required by --tcp)
   TCP_CKPT              Path to tcp_b2d.ckpt (required by --tcp)
+  TCP_PROFILE           TCP profile name, overridden by --tcp-profile (default: b2d)
+  TCP_TUNING            A TCP tuning JSON file of your own (instead of a profile)
   VK_ICD_FILENAMES      Force a specific Vulkan ICD file (skips auto-detection)
 EOF
 }
@@ -101,6 +106,7 @@ while [[ $# -gt 0 ]]; do
         --video-stream) VIDEO_STREAM="$2"; shift 2 ;;
         --model) MODEL="$2"; shift 2 ;;
         --model-config) MODEL_CONFIG="$2"; shift 2 ;;
+        --tcp-profile) TCP_PROFILE="$2"; shift 2 ;;
         --sync) SYNC=1; shift ;;
         --tcp) TCP=1; shift ;;
         *) echo "Unknown argument: $1"; usage; exit 1 ;;
@@ -135,7 +141,14 @@ if [[ "${MODEL}" == "tcp" && -z "${MODEL_CONFIG}" ]]; then
     fi
     TCP_CODE_DIR="$(cd "${TCP_CODE_DIR}" && pwd)"
     TCP_CKPT="$(cd "$(dirname "${TCP_CKPT}")" && pwd)/$(basename "${TCP_CKPT}")"
-    MODEL_CONFIG="${MODEL_CONFIG:-{\"code_dir\": \"${TCP_CODE_DIR}\", \"ckpt\": \"${TCP_CKPT}\"}}"
+    # Braking/speed tuning: TCP_TUNING (a JSON file) or a profile of data/models/tcp_profiles/
+    TCP_TUNING="${TCP_TUNING:-${TCP_PROFILE:-b2d}}"
+    if [[ ! -f "${TCP_TUNING}" && ! -f "${SCRIPT_DIR}/data/models/tcp_profiles/${TCP_TUNING}.json" ]]; then
+        echo "Error: TCP profile '${TCP_TUNING}' not found. Profiles: $(cd "${SCRIPT_DIR}/data/models/tcp_profiles" && ls *.json | sed 's/\.json//' | tr '\n' ' ')"
+        exit 1
+    fi
+    [[ -f "${TCP_TUNING}" ]] && TCP_TUNING="$(cd "$(dirname "${TCP_TUNING}")" && pwd)/$(basename "${TCP_TUNING}")"
+    MODEL_CONFIG="${MODEL_CONFIG:-{\"code_dir\": \"${TCP_CODE_DIR}\", \"ckpt\": \"${TCP_CKPT}\", \"tuning\": \"${TCP_TUNING}\"}}"
 fi
 
 if [[ -n "${VIDEO_STREAM}" && "${AVTP}" -ne 1 ]]; then

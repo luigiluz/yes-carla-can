@@ -1,0 +1,9 @@
+{
+  "_comment": "less-braking + faster: about 5 m/s (3 in turns), brake only when both branches agree.",
+  "brake_merge": "both",
+  "brake_speed": 0.2,
+  "slow_speed": 5.0,
+  "slow_speed_turning": 3.0,
+  "throttle_below_slow_speed": 0.6,
+  "command_timeout": 0.5
+}

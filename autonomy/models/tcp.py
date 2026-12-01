@@ -27,6 +27,23 @@ Config (``--model-config``):
   ckpt          tcp_b2d.ckpt            (default: $TCP_CKPT)
   planner_type  merge_ctrl_traj | only_ctrl | only_traj (default merge_ctrl_traj)
   device        cuda | cpu (default: cuda when available)
+  tuning        profile name in data/models/tcp_profiles/ (e.g. "flow"), a JSON
+                file path, or a dict of the keys below (default: "b2d")
+
+Tuning (braking and speed; defaults = the Bench2Drive agent, see DEFAULT_TUNING):
+  alpha                      weight of the trajectory branch in the merge (step)
+  brake_merge                "max": either branch brakes (B2D) | "both": only when both
+                             agree | "ctrl" | "traj": one branch decides (step)
+  binary_brake               any brake > 0 becomes full brake and cuts throttle (limit_control)
+  brake_speed, brake_ratio   TCP's trajectory branch brakes when its predicted speed
+                             < brake_speed or speed > brake_ratio x predicted
+                             (Bench2DriveZoo TCP/model.py control_pid, set on net.config)
+  max_throttle               throttle limit of the merged control and of control_pid
+  slow_speed                 above this speed (m/s) throttle <= throttle_above_slow_speed
+  slow_speed_turning         same while turning (|steer| > turning_steer)
+  throttle_below_slow_speed  throttle limit below that speed
+  throttle_above_slow_speed  throttle limit above it (0.05: the car holds ~slow_speed)
+  command_timeout            s; older commands are not used by the decision engine
 
 The ResNet-34 backbone is built without its ImageNet weights: the checkpoint
 contains every parameter and is loaded strictly, so no extra download is needed.
@@ -51,6 +68,50 @@ JPEG_QUALITY = 20
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 PLANNER_TYPES = ("merge_ctrl_traj", "only_ctrl", "only_traj")
+BRAKE_MERGES = ("max", "both", "ctrl", "traj")
+PROFILES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                            "data", "models", "tcp_profiles")
+
+# The Bench2Drive TCP agent (team_code/tcp_b2d_agent.py run_step) and TCP/config.py
+DEFAULT_TUNING = {
+    "alpha": 0.5,
+    "brake_merge": "max",
+    "binary_brake": True,
+    "brake_speed": 0.4,
+    "brake_ratio": 1.1,
+    "max_throttle": 0.75,
+    "slow_speed": 1.5,
+    "slow_speed_turning": 1.0,
+    "turning_steer": 0.07,
+    "throttle_below_slow_speed": 0.5,
+    "throttle_above_slow_speed": 0.05,
+    "command_timeout": 0.2,
+}
+
+
+def load_tuning(tuning=None) -> tuple[str, dict]:
+    """(name, tuning) from a profile name, a JSON file path or a dict, over DEFAULT_TUNING."""
+    import json
+
+    name, values = "b2d", {}
+    if isinstance(tuning, dict):
+        name, values = "custom", dict(tuning)
+    elif tuning:
+        path = tuning if os.path.isfile(tuning) else os.path.join(PROFILES_DIR, f"{tuning}.json")
+        if not os.path.isfile(path):
+            available = sorted(f[:-5] for f in os.listdir(PROFILES_DIR) if f.endswith(".json"))
+            raise FileNotFoundError(f"TCP tuning '{tuning}' not found: give a file or one of the profiles {available}")
+        name = os.path.splitext(os.path.basename(path))[0]
+        with open(path) as f:
+            values = json.load(f)
+    values = {k: v for k, v in values.items() if not k.startswith("_")}      # "_comment" keys
+    unknown = set(values) - set(DEFAULT_TUNING)
+    if unknown:
+        raise ValueError(f"unknown TCP tuning key(s) {sorted(unknown)}; valid: {sorted(DEFAULT_TUNING)}")
+    merged = {**DEFAULT_TUNING, **values}
+    if merged["brake_merge"] not in BRAKE_MERGES:
+        raise ValueError(f"brake_merge must be one of {BRAKE_MERGES}")
+    return name, merged
 
 
 def preprocess_cameras(left: np.ndarray, front: np.ndarray, right: np.ndarray) -> np.ndarray:
@@ -79,16 +140,29 @@ def command_one_hot(command: int) -> list[int]:
     return one_hot
 
 
-def limit_control(steer, throttle, brake, speed):
+def limit_control(steer, throttle, brake, speed, tuning=DEFAULT_TUNING):
     """The agent's final limits (slow driving, binary brake)."""
-    speed_threshold = 1.0 if abs(steer) > 0.07 else 1.5
-    max_throttle = 0.05 if speed > speed_threshold else 0.5
+    t = tuning
+    speed_threshold = t["slow_speed_turning"] if abs(steer) > t["turning_steer"] else t["slow_speed"]
+    max_throttle = t["throttle_above_slow_speed"] if speed > speed_threshold else t["throttle_below_slow_speed"]
     throttle = float(np.clip(throttle, 0.0, max_throttle))
-    if brake > 0:
+    if t["binary_brake"] and brake > 0:
         brake = 1.0
     if brake > 0.5:
         throttle = 0.0
     return float(steer), throttle, float(brake)
+
+
+def merge_brake(brake_ctrl, brake_traj, mode="max"):
+    """Brake of the merged control: either branch (B2D), both, or one branch."""
+    ctrl, traj = float(np.clip(brake_ctrl, 0, 1)), float(np.clip(brake_traj, 0, 1))
+    if mode == "both":
+        return min(ctrl, traj)
+    if mode == "ctrl":
+        return ctrl
+    if mode == "traj":
+        return traj
+    return max(ctrl, traj)
 
 
 def _load_tcp(code_dir: str, ckpt_path: str, device: str):
@@ -136,7 +210,7 @@ class TCPModel(DrivingModel):
 
     def __init__(self, code_dir: str | None = None, ckpt: str | None = None,
                  planner_type: str = "merge_ctrl_traj", device: str | None = None,
-                 cameras: tuple = ("left", "front", "right")):
+                 cameras: tuple = ("left", "front", "right"), tuning=None):
         import torch
 
         code_dir = code_dir or os.environ.get("TCP_CODE_DIR", "")
@@ -147,15 +221,23 @@ class TCPModel(DrivingModel):
         self.planner_type = planner_type
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.cameras = tuple(cameras)
-        self.spec = ModelSpec(cameras=self.cameras, rate_hz=20.0, needs_ego=True, needs_route=True)
+        self.profile, self.tuning = load_tuning(tuning)
+        self.spec = ModelSpec(cameras=self.cameras, rate_hz=20.0, needs_ego=True, needs_route=True,
+                              command_timeout=float(self.tuning["command_timeout"]))
         t0 = time.time()
         self.net, self.config = _load_tcp(code_dir, ckpt, self.device)
+        # TCP's own trajectory controller (control_pid) reads these from its config
+        for key in ("brake_speed", "brake_ratio", "max_throttle"):
+            setattr(self.net.config, key, float(self.tuning[key]))
         self._mean = torch.tensor(IMAGENET_MEAN, device=self.device).view(1, 3, 1, 1)
         self._std = torch.tensor(IMAGENET_STD, device=self.device).view(1, 3, 1, 1)
         self._step = -1
         self.last = {}
         print(f"[TCP] loaded {os.path.basename(ckpt)} on {self.device} in {time.time() - t0:.1f} s "
               f"(planner {planner_type})")
+        changed = {k: v for k, v in self.tuning.items() if DEFAULT_TUNING[k] != v}
+        print(f"[TCP] profile {self.profile}: " +
+              (", ".join(f"{k}={v}" for k, v in changed.items()) if changed else "Bench2Drive defaults"))
 
     def reset(self) -> None:
         self._step = -1      # the agent outputs a zero control on its first step
@@ -189,17 +271,19 @@ class TCPModel(DrivingModel):
             steer_ctrl, throttle_ctrl, brake_ctrl, _ = self.net.process_action(pred, command, gt_velocity, target_point)
             steer_traj, throttle_traj, brake_traj, _ = self.net.control_pid(pred["pred_wp"], gt_velocity, target_point)
 
+        t = self.tuning
+        max_thr = t["max_throttle"]
         if self.planner_type == "only_traj":
-            steer, throttle, brake = steer_traj, np.clip(throttle_traj, 0, 0.75), np.clip(brake_traj, 0, 1)
+            steer, throttle, brake = steer_traj, np.clip(throttle_traj, 0, max_thr), np.clip(brake_traj, 0, 1)
         elif self.planner_type == "only_ctrl":
-            steer, throttle, brake = steer_ctrl, np.clip(throttle_ctrl, 0, 0.75), np.clip(brake_ctrl, 0, 1)
+            steer, throttle, brake = steer_ctrl, np.clip(throttle_ctrl, 0, max_thr), np.clip(brake_ctrl, 0, 1)
         else:
-            alpha = 0.5
+            alpha = t["alpha"]
             steer = alpha * steer_traj + (1 - alpha) * steer_ctrl
-            throttle = np.clip(alpha * throttle_traj + (1 - alpha) * throttle_ctrl, 0, 0.75)
-            brake = max(np.clip(float(brake_ctrl), 0, 1), np.clip(float(brake_traj), 0, 1))
+            throttle = np.clip(alpha * throttle_traj + (1 - alpha) * throttle_ctrl, 0, max_thr)
+            brake = merge_brake(float(brake_ctrl), float(brake_traj), t["brake_merge"])
         steer = float(np.clip(steer, -1, 1))
-        steer, throttle, brake = limit_control(steer, throttle, brake, speed_ms)
+        steer, throttle, brake = limit_control(steer, throttle, brake, speed_ms, t)
         self.last = {"steer_ctrl": float(steer_ctrl), "steer_traj": float(steer_traj),
                      "throttle_ctrl": float(throttle_ctrl), "throttle_traj": float(throttle_traj),
                      "brake_ctrl": float(brake_ctrl), "brake_traj": float(brake_traj)}

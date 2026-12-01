@@ -55,3 +55,57 @@ def test_missing_code_or_checkpoint_explains_what_to_download(tmp_path):
     from autonomy.models.tcp import TCPModel
     with pytest.raises(FileNotFoundError, match="git clone -b tcp/admlp"):
         TCPModel(code_dir=str(tmp_path), ckpt=str(tmp_path / "x.ckpt"), device="cpu")
+
+
+# ── tuning / profiles ────────────────────────────────────────────────────────
+
+from autonomy.models.tcp import DEFAULT_TUNING, PROFILES_DIR, load_tuning, merge_brake  # noqa: E402
+
+
+def _b2d_limits(steer, throttle, brake, speed):
+    """The agent's code, verbatim logic (team_code/tcp_b2d_agent.py run_step)."""
+    speed_threshold = 1.0 if abs(steer) > 0.07 else 1.5
+    throttle = float(np.clip(throttle, 0.0, 0.05 if speed > speed_threshold else 0.5))
+    if brake > 0:
+        brake = 1.0
+    if brake > 0.5:
+        throttle = 0.0
+    return steer, throttle, brake
+
+
+def test_default_tuning_is_the_bench2drive_agent():
+    rng = np.random.default_rng(0)
+    for _ in range(500):
+        args = (rng.uniform(-1, 1), rng.uniform(0, 1), rng.choice([0.0, 0.0, 0.3, 1.0]), rng.uniform(0, 6))
+        assert limit_control(*args) == pytest.approx(_b2d_limits(*args))
+    assert load_tuning(None) == ("b2d", DEFAULT_TUNING)
+    assert load_tuning("b2d") == ("b2d", DEFAULT_TUNING)          # the file lists every key
+
+
+@pytest.mark.parametrize("name", sorted(f[:-5] for f in os.listdir(PROFILES_DIR) if f.endswith(".json")))
+def test_every_profile_loads(name):
+    profile, tuning = load_tuning(name)
+    assert profile == name and set(tuning) == set(DEFAULT_TUNING)
+
+
+def test_profiles_change_speed_and_braking():
+    _, fast = load_tuning("faster")
+    assert limit_control(0.0, 0.6, 0.0, 3.0, fast)[1] == pytest.approx(0.6)   # b2d: 0.05 at 3 m/s
+    assert limit_control(0.0, 0.6, 0.0, 6.0, fast)[1] == pytest.approx(0.05)  # holds ~5 m/s
+    assert merge_brake(1.0, 0.0, "max") == 1.0
+    assert merge_brake(1.0, 0.0, "both") == 0.0 and merge_brake(1.0, 1.0, "both") == 1.0
+    assert merge_brake(1.0, 0.0, "traj") == 0.0 and merge_brake(1.0, 0.0, "ctrl") == 1.0
+    _, soft = load_tuning({"binary_brake": False})
+    assert limit_control(0.0, 0.3, 0.2, 1.0, soft) == pytest.approx((0.0, 0.3, 0.2))
+
+
+def test_bad_tuning_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="unknown TCP tuning"):
+        load_tuning({"slowspeed": 3})
+    with pytest.raises(ValueError, match="brake_merge"):
+        load_tuning({"brake_merge": "any"})
+    with pytest.raises(FileNotFoundError, match="profiles"):
+        load_tuning("no-such-profile")
+    f = tmp_path / "mine.json"
+    f.write_text('{"slow_speed": 3.0}')
+    assert load_tuning(str(f)) == ("mine", {**DEFAULT_TUNING, "slow_speed": 3.0})

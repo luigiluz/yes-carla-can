@@ -62,6 +62,7 @@ class ModelSpec:
     rate_hz: float = 20.0             # how often step() is called while the model drives
     needs_ego: bool = True            # needs GNSS / compass / speed from CAN
     needs_route: bool = False         # needs Observation.route
+    command_timeout: float = 0.2      # s; older commands are not used (the driver's control is sent)
 
 
 class DrivingModel(ABC):

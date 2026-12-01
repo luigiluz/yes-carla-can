@@ -176,3 +176,21 @@ def test_arrival_disengages_and_engage_calls_on_engage():
         assert engages == [1, 1]
     finally:
         engine.stop()
+
+
+def test_command_timeout_comes_from_the_model_spec():
+    model = FakeModel()
+    model.spec = ModelSpec(cameras=(), rate_hz=100.0, command_timeout=0.5)
+    engine = engine_with(model)
+    try:
+        engine.engage()
+        assert wait_for(lambda: engine.model_status["command"] is not None)
+        engine.disengage("test")                  # stop new commands; set an old one by hand
+        engine._engaged = True
+        engine._command, engine._command_time = DriveCommand(0.4, 0.0, 0.0), time.time() - 0.3
+        assert engine.apply(Control()).throttle == pytest.approx(0.4)    # 0.3 s old < 0.5 s
+        model.spec = ModelSpec(cameras=(), rate_hz=100.0, command_timeout=0.2)
+        assert engine.apply(Control()).throttle == 0.0                   # too old for 0.2 s
+    finally:
+        engine._engaged = False
+        engine.stop()

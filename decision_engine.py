@@ -41,7 +41,7 @@ CONTROL_FIELDS = ("throttle", "steer", "brake", "hand_brake", "reverse", "manual
 
 
 class DecisionEngine:
-    COMMAND_TIMEOUT = 0.2   # s; older model commands are not used
+    COMMAND_TIMEOUT = 0.2   # s; default for models whose spec has no command_timeout
 
     def __init__(self, cameras: list[str] | None = None, decode_video: bool = True,
                  model: DrivingModel | None = None,
@@ -231,7 +231,7 @@ class DecisionEngine:
             return control
         with self._lock:
             command, age = self._command, time.time() - self._command_time
-        if command is None or age > self.COMMAND_TIMEOUT:
+        if command is None or age > getattr(self.model.spec, "command_timeout", self.COMMAND_TIMEOUT):
             return control                     # no fresh decision: driver's control
         out = type(control)()
         for name in CONTROL_FIELDS:
@@ -263,7 +263,8 @@ class DecisionEngine:
         with self._lock:
             age = time.time() - self._command_time if self._command else None
             return {
-                "model": self.model.name if self.model else None,
+                "model": (self.model.name + (f" [{self.model.profile}]" if getattr(self.model, "profile", None) else ""))
+                         if self.model else None,
                 "engaged": self._engaged,
                 "status": self._status,
                 "waiting_for": self._waiting_for if self._engaged else None,

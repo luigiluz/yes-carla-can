@@ -1,0 +1,15 @@
+{
+  "_comment": "Bench2Drive TCP agent, unchanged (the default). Every key is listed so this file can be copied as a starting point; meaning of each key: autonomy/README.md, 'Tuning TCP'.",
+  "alpha": 0.5,
+  "brake_merge": "max",
+  "binary_brake": true,
+  "brake_speed": 0.4,
+  "brake_ratio": 1.1,
+  "max_throttle": 0.75,
+  "slow_speed": 1.5,
+  "slow_speed_turning": 1.0,
+  "turning_steer": 0.07,
+  "throttle_below_slow_speed": 0.5,
+  "throttle_above_slow_speed": 0.05,
+  "command_timeout": 0.2
+}
