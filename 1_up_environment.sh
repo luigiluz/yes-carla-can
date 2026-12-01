@@ -11,13 +11,16 @@ CAMERA_RIG="${CAMERA_RIG:-}"
 VIDEO_STREAM="${VIDEO_STREAM:-}"
 MODEL="${MODEL:-}"
 MODEL_CONFIG="${MODEL_CONFIG:-}"
+TCP="${TCP:-0}"
+SYNC="${SYNC:-0}"
+CARLA_QUALITY="${CARLA_QUALITY:-}"
 AVTP_DIR="${SCRIPT_DIR}/avtp_network"
 LOGS_DIR="${SCRIPT_DIR}/traffic_logs"
 
 usage() {
     cat <<EOF
 Usage: $0 [-h|--help] [--dbc <path>] [--vcan <name>] [--map <name>] [--avtp] [--camera-rig <file>] [--video-stream <camera>]
-          [--model <name> [--model-config <json>]]
+          [--model <name> [--model-config <json>]] [--sync] [--tcp]
 
 Start the "Yes, CARLA CAN" simulation environment.
 
@@ -54,6 +57,14 @@ Options:
   --video-stream <camera>
                   Camera shown in the live ffplay window (default: the first
                   camera of the rig). Requires --avtp.
+  --sync          Run CARLA in synchronous mode (fixed 0.05 s steps, paced at
+                  real time).
+  --tcp           Drive with the TCP model (Bench2DriveZoo). Same as
+                  --avtp --camera-rig data/camera_rigs/tcp.json --sync --model tcp.
+                  Needs TCP_CODE_DIR and TCP_CKPT (see autonomy/README.md).
+                  Press Y in the vehicle controls window to let TCP drive.
+                  CARLA runs at Epic quality: TCP was trained on Epic images
+                  and does not drive on the Low-quality render.
   --model <name>  Driving model run by the decision engine in the vehicle
                   controls module (e.g. cruise). Press Y in the vehicle
                   controls window to engage it; braking disengages it.
@@ -71,6 +82,9 @@ Environment variables:
   CAMERA_RIG            Camera rig file, overridden by --camera-rig if provided
   VIDEO_STREAM          Camera shown in ffplay, overridden by --video-stream if provided
   MODEL, MODEL_CONFIG   Driving model and its config, overridden by --model / --model-config
+  CARLA_QUALITY         CARLA rendering quality: Low (default) or Epic (default with --tcp)
+  TCP_CODE_DIR          Bench2DriveZoo checkout, branch tcp/admlp (required by --tcp)
+  TCP_CKPT              Path to tcp_b2d.ckpt (required by --tcp)
   VK_ICD_FILENAMES      Force a specific Vulkan ICD file (skips auto-detection)
 EOF
 }
@@ -87,9 +101,38 @@ while [[ $# -gt 0 ]]; do
         --video-stream) VIDEO_STREAM="$2"; shift 2 ;;
         --model) MODEL="$2"; shift 2 ;;
         --model-config) MODEL_CONFIG="$2"; shift 2 ;;
+        --sync) SYNC=1; shift ;;
+        --tcp) TCP=1; shift ;;
         *) echo "Unknown argument: $1"; usage; exit 1 ;;
     esac
 done
+
+if [[ "${TCP}" -eq 1 ]]; then
+    # TCP needs its 3 front cameras over AVTP, 20 Hz steps and its checkpoint.
+    AVTP=1
+    SYNC=1
+    MODEL=tcp
+    CARLA_QUALITY="${CARLA_QUALITY:-Epic}"
+    CAMERA_RIG="${CAMERA_RIG:-${SCRIPT_DIR}/data/camera_rigs/tcp.json}"
+    TCP_CODE_DIR="${TCP_CODE_DIR:-}"
+    TCP_CKPT="${TCP_CKPT:-}"
+    if [[ ! -f "${TCP_CODE_DIR}/TCP/model.py" ]]; then
+        echo "Error: --tcp needs the Bench2DriveZoo code (branch tcp/admlp). Set TCP_CODE_DIR, e.g.:"
+        echo "  git clone -b tcp/admlp https://github.com/Thinklab-SJTU/Bench2DriveZoo.git"
+        echo "  export TCP_CODE_DIR=\$PWD/Bench2DriveZoo"
+        echo "See autonomy/README.md."
+        exit 1
+    fi
+    if [[ ! -f "${TCP_CKPT}" ]]; then
+        echo "Error: --tcp needs the checkpoint tcp_b2d.ckpt. Download it from"
+        echo "  https://huggingface.co/rethinklab/Bench2DriveZoo"
+        echo "and set TCP_CKPT=/path/to/tcp_b2d.ckpt. See autonomy/README.md."
+        exit 1
+    fi
+    TCP_CODE_DIR="$(cd "${TCP_CODE_DIR}" && pwd)"
+    TCP_CKPT="$(cd "$(dirname "${TCP_CKPT}")" && pwd)/$(basename "${TCP_CKPT}")"
+    MODEL_CONFIG="${MODEL_CONFIG:-{\"code_dir\": \"${TCP_CODE_DIR}\", \"ckpt\": \"${TCP_CKPT}\"}}"
+fi
 
 if [[ -n "${VIDEO_STREAM}" && "${AVTP}" -ne 1 ]]; then
     echo "Error: --video-stream requires --avtp"; exit 1
@@ -141,7 +184,8 @@ fi
 
 # Start CARLA simulator in the background
 echo "Starting CARLA simulator..."
-./${CARLA_FOLDER_NAME}/CarlaUE4.sh -RenderOffScreen -quality-level=Low -nosound 2>/dev/null &
+echo "CARLA rendering quality: ${CARLA_QUALITY:-Low}"
+./${CARLA_FOLDER_NAME}/CarlaUE4.sh -RenderOffScreen -quality-level="${CARLA_QUALITY:-Low}" -nosound 2>/dev/null &
 
 # Per-run log folder (CAN + AVTP logs of the same run live together)
 RUN_DIR="${LOGS_DIR}/run_$(date +%Y%m%d_%H%M%S)"
@@ -199,6 +243,9 @@ echo "Waiting for CARLA to start..."
 sleep 5
 
 CLIENT_ARGS=(--vcan "${VCAN_INTERFACE}")
+if [[ "${SYNC}" -eq 1 ]]; then
+    CLIENT_ARGS+=(--sync)
+fi
 if [[ -n "${MAP}" ]]; then
     echo "Requesting CARLA map: ${MAP}"
     CLIENT_ARGS+=(--map "${MAP}")

@@ -22,6 +22,7 @@ _FACTORIES: dict[str, Callable[[dict], DrivingModel]] = {}
 # name -> module that registers it (imported on demand)
 _MODULES = {
     "cruise": "autonomy.models.cruise",
+    "tcp": "autonomy.models.tcp",
 }
 
 

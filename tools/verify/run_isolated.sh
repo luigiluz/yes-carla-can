@@ -28,6 +28,7 @@
 #   CARLA_FOLDER_NAME  CARLA install folder in the repo (default: carla-0-9-15)
 #   VERIFY_OUT         output folder
 #   VERIFY_FORCE=1     run even if another CARLA server is already running
+#   CARLA_QUALITY      CARLA rendering quality: Low (default) or Epic
 
 set -uo pipefail
 
@@ -112,7 +113,7 @@ fi
 
 T0=$(date +%s)
 unshare --user --map-user="${_VERIFY_UID}" --map-group="${_VERIFY_GID}" \
-    "$CARLA_SH" -RenderOffScreen -nosound -quality-level=Low -carla-rpc-port=$CARLA_PORT \
+    "$CARLA_SH" -RenderOffScreen -nosound -quality-level="${CARLA_QUALITY:-Low}" -carla-rpc-port=$CARLA_PORT \
     > "${VERIFY_OUT}/carla.log" 2>&1 &
 CARLA_PID=$!
 
@@ -123,7 +124,7 @@ until ss -ltn | grep -q ":${CARLA_PORT} "; do
     if (( $(date +%s) - T0 > 120 )); then echo "[verify] CARLA did not start in 120 s"; exit 4; fi
     sleep 1
 done
-echo "[verify] CARLA listening after $(( $(date +%s) - T0 )) s"
+echo "[verify] CARLA quality ${CARLA_QUALITY:-Low}, listening after $(( $(date +%s) - T0 )) s"
 
 cd "$REPO_DIR"
 export PYTHONPATH="${REPO_DIR}:${PYTHONPATH:-}"
