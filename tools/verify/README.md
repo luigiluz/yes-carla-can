@@ -1,0 +1,36 @@
+# Automated verification (no sudo)
+
+`run_isolated.sh` runs a check script against a **private CARLA server** inside
+an unprivileged user + network namespace (`unshare -rn`). No sudo is needed,
+and it does not interfere with an environment started by `1_up_environment.sh`:
+the namespace has its own ports and interfaces.
+
+```bash
+tools/verify/run_isolated.sh tools/verify/check_camera_rig.py                                   # default hood rig
+tools/verify/run_isolated.sh tools/verify/check_camera_rig.py --rig data/camera_rigs/tcp.json   # TCP's 3 cameras
+```
+
+Inside the namespace the script:
+
+1. creates the AVTP topology `veth-s ↔ veth-s-sw ─ br0 ─ veth-r-sw ↔ veth-r`
+   (raw AF_PACKET sockets work there without sudo);
+2. starts CARLA headless on port 2000, in a nested user namespace mapped back
+   to your user (CARLA refuses to run as uid 0);
+3. runs the check with `--port 2000 --out <dir>`.
+
+Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
+(CARLA log, check output, `result.json`, one PNG per camera) goes to
+`traffic_logs/verify_<timestamp>_<check>/`.
+
+| Check | Verifies |
+|---|---|
+| `check_camera_rig.py` | Camera poses, resolution, fov and frame rate match the rig; every stream ID arrives on `veth-r` with no sequence gaps and no lost packets |
+
+Notes:
+
+- If another CARLA server is running, the script stops (the GPU has limited
+  memory). Set `VERIFY_FORCE=1` to run anyway.
+- The namespace gets one non-loopback IPv4 address (`10.254.0.1` on a spare
+  veth); without it the CARLA client cannot resolve `127.0.0.1`.
+- Checks that need your screen or keyboard (ffplay and pygame windows, keys)
+  are not covered here.
