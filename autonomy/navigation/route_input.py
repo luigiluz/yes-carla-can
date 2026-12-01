@@ -78,5 +78,10 @@ class RouteInput:
         return best
 
     @property
+    def upcoming(self) -> list:
+        """Route points not yet passed, [(x, y, command)] (a copy; safe from other threads)."""
+        return list(self._points)
+
+    @property
     def remaining_points(self) -> int:
         return len(self._points)

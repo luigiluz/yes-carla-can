@@ -34,6 +34,12 @@ input (camera, ego state, route), the keyboard's control is sent. The vehicle
 controls window shows the model's state, the last command, the route command
 and the distance to the goal.
 
+For models that need a route (TCP), the window also has a **route mini-map** on
+the right (north up): grey roads, the planned route in blue with the points the
+model is given, the current target point in yellow, the goal in red and the car
+in green (from GNSS and compass). It is drawn only in that window, never in
+the simulator, so the cameras and the model's input are unaffected.
+
 ## Running TCP
 
 [TCP](https://github.com/OpenDriveLab/TCP), as trained for
@@ -141,6 +147,7 @@ repository (MIT) only contains the glue code.
 | Road map | `navigation/map_source.py` | Fetched from CARLA (read-only, nothing else is taken from the simulator) |
 | Route | `navigation/route_planner.py` | CARLA's `GlobalRoutePlanner` on that map, random goal ≥ 100 m away |
 | Route input (target point, command) | `navigation/route_input.py` | Route + GNSS/compass, same rules as the Bench2Drive agents |
+| Route mini-map (display only) | `navigation/route_map.py` | Route + ego state, drawn in the vehicle controls window |
 
 ## Adding a model
 
@@ -166,6 +173,7 @@ Automated checks (no sudo; private CARLA in a network namespace, see
 PYTHONPATH=. python -m pytest tests/                                            # unit tests
 tools/verify/run_isolated.sh tools/verify/check_model_control.py                # cruise model drives over CAN
 tools/verify/run_isolated.sh tools/verify/check_navigation.py                   # map, route, route input
+tools/verify/run_isolated.sh tools/verify/check_route_map.py                    # route mini-map on the real map
 CARLA_QUALITY=Epic tools/verify/run_isolated.sh tools/verify/check_tcp_drive.py # TCP closed loop
 tools/verify/compare_tcp_reference.sh traffic_logs/verify_<ts>_check_decoding   # adapter == original agent
 ```

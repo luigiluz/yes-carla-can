@@ -385,37 +385,39 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
     pressed_state = {key_code: False for key_code, *_ in keys}
     last_pressed_note = ""
 
-    screen.fill(BLACK)
-
-    # Draw the top note rectangle
+    # Top note rectangle
     top_rect_w = WIDTH * 0.5
     top_rect_h = HEIGHT * (top_bar_frac * 0.7)
     top_rect_x = (WIDTH - top_rect_w) // 2
     top_rect_y = int(HEIGHT * (top_bar_frac * 0.1))
 
-    pygame.draw.rect(
-        screen,
-        DARK_GRAY,
-        (top_rect_x, top_rect_y, top_rect_w, top_rect_h),
-        border_radius=12,
-    )
-    note_text = last_pressed_note if last_pressed_note else "Press a key"
-    note_surf = big_font.render(note_text, True, WHITE)
-    note_rect = note_surf.get_rect(center=(WIDTH // 2, top_rect_y + top_rect_h // 2))
-    screen.blit(note_surf, note_rect)
+    def draw_static():
+        """Background, note box and keys (again after the window is resized)."""
+        screen.fill(BLACK)
+        pygame.draw.rect(
+            screen,
+            DARK_GRAY,
+            (top_rect_x, top_rect_y, top_rect_w, top_rect_h),
+            border_radius=12,
+        )
+        note_text = last_pressed_note if last_pressed_note else "Press a key"
+        note_surf = big_font.render(note_text, True, WHITE)
+        note_rect = note_surf.get_rect(center=(WIDTH // 2, top_rect_y + top_rect_h // 2))
+        screen.blit(note_surf, note_rect)
 
-    for key_code, label, note, rect_frac in keys:
-        x_frac, y_frac, w_frac, h_frac = rect_frac
-        x = int(x_frac * WIDTH)
-        y = int(y_frac * HEIGHT)
-        w = int(w_frac * WIDTH)
-        h = int(h_frac * HEIGHT)
-        color = GREEN if pressed_state[key_code] else GRAY
-        pygame.draw.rect(screen, color, (x, y, w, h), border_radius=8)
-        label_surf = font.render(label, True, BLACK)
-        label_rect = label_surf.get_rect(center=(x + w / 2, y + h / 2))
-        screen.blit(label_surf, label_rect)
+        for key_code, label, note, rect_frac in keys:
+            x_frac, y_frac, w_frac, h_frac = rect_frac
+            x = int(x_frac * WIDTH)
+            y = int(y_frac * HEIGHT)
+            w = int(w_frac * WIDTH)
+            h = int(h_frac * HEIGHT)
+            color = GREEN if pressed_state[key_code] else GRAY
+            pygame.draw.rect(screen, color, (x, y, w, h), border_radius=8)
+            label_surf = font.render(label, True, BLACK)
+            label_rect = label_surf.get_rect(center=(x + w / 2, y + h / 2))
+            screen.blit(label_surf, label_rect)
 
+    draw_static()
     # Flush the initial drawing to screen before any potentially-blocking CAN init
     pygame.display.flip()
 
@@ -441,6 +443,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         print(f"[Decision engine] driving model '{driving_model.name}' loaded; press Y to engage it")
 
     navigator = None
+    route_map = route_map_rect = None
     if driving_model is not None and driving_model.spec.needs_route:
         # The road map is the one thing fetched from the simulator (like the HD
         # map of a navigation unit); the car's position comes from GNSS on CAN.
@@ -449,6 +452,14 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         map_info = fetch_map(carla_host, carla_port)
         navigator = Navigator(map_info)
         print(f"[Navigation] map {map_info.town} (geo-reference {map_info.lat_ref}, {map_info.lon_ref})")
+        # Mini-map of the route on the right of the window (display only, the
+        # simulator and the cameras never see it)
+        from autonomy.navigation.route_map import RouteMap, road_points
+        route_map = RouteMap(road_points(map_info.map), map_info.lat_ref, map_info.lon_ref)
+        route_map_rect = pygame.Rect(WIDTH, 0, HEIGHT, HEIGHT)
+        screen = pygame.display.set_mode((WIDTH + HEIGHT, HEIGHT))
+        draw_static()
+        pygame.display.flip()
 
     if avtp or driving_model is not None:
         # Decodes every camera's H.264 stream into frames and runs the driving
@@ -501,6 +512,10 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                 status += avtp_status_lines(receiver.stats, receiver.is_running(),
                                             decision_engine.stats)
             draw_status(screen, status, status_area, status_font_px)
+            if route_map is not None:
+                route_map.draw(screen, route_map_rect, route_input=navigator.route_input,
+                               ego=ego_listener.snapshot() if ego_listener else None,
+                               route_info=decision_engine.model_status["route"])
 
             pygame.display.flip()
 
