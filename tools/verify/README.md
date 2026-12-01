@@ -30,9 +30,14 @@ Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
 | `check_can_state.py` | Runs the real `CARLA_client_module.py --sync` headless: ~20 ticks per wall second (real time), THROTTLE sent on CAN moves the car, and SPEED/GNSS/IMU_COMPASS read back from CAN match CARLA's ground truth; SPEED arrives at its 50 ms cycle |
 | `check_model_control.py` | Real client module plus the vehicle controls' `KeyboardSenderControl` and `DecisionEngine` (keys simulated): with the model OFF the car stays still; **Y** engages the `cruise` model, which drives the car to its target speed through THROTTLE frames on CAN; **S** disengages it and THROTTLE on CAN returns to 0 |
 | `check_navigation.py` | Fetches the real map, locates the car only from GNSS on CAN (≤ 2 m), plans a ≥ 100 m route and moves the car along it: the target point stays ahead, every route command is announced in order and the route ends at the goal. Saves `route.png` |
+| `check_tcp_drive.py` | **Closed loop with TCP** (needs `TCP_CODE_DIR`, `TCP_CKPT` and `CARLA_QUALITY=Epic`): real client module streaming the 3 TCP cameras; receiver, decoders, navigation, TCP and the keyboard controller in-process. After Y, TCP must run at ~20 Hz, stay engaged, drive ≥ 30 m in 60 s along the route (within about a lane) with no collision. Traffic lights are frozen green (`--keep-traffic-lights` to disable). Saves `drive.csv`, `route.png`, `tcp_input_*.png` |
+
+`compare_tcp_reference.sh <folder>` (not a namespace check) runs our TCP adapter and Bench2DriveZoo's original agent on the same inputs (the `decoded_*.png` saved by `check_decoding.py` with the TCP rig) and requires identical controls. The original agent needs Bench2Drive's leaderboard dependencies (`REFERENCE_PYTHON`, default the `b2d_tcp` conda env).
 
 Notes:
 
+- `CARLA_QUALITY=Epic` renders like Bench2Drive (needed by `check_tcp_drive.py`);
+  the default is Low, like `1_up_environment.sh`.
 - If another CARLA server is running, the script stops (the GPU has limited
   memory). Set `VERIFY_FORCE=1` to run anyway.
 - The namespace gets one non-loopback IPv4 address (`10.254.0.1` on a spare

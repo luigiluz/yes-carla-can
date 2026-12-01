@@ -102,12 +102,15 @@ yes-carla-can/
 │   ├── test_video_decoding.py    #   End-to-end encode → AVTP → decode tests
 │   ├── test_can_state.py         #   Tests for the ego state read from CAN
 │   ├── test_model_arbitration.py #   Tests for driver / model arbitration
-│   └── test_navigation.py        #   Tests for geo conversion, routes and route input
+│   ├── test_navigation.py        #   Tests for geo conversion, routes and route input
+│   └── test_tcp_adapter.py       #   Tests for TCP preprocessing and control limits
 │
 ├── autonomy/                     # Driving models and their inputs (used by the decision engine)
 │   ├── interfaces.py             #   Observation / DriveCommand / ModelSpec / DrivingModel contract
 │   ├── registry.py               #   --model name -> model
+│   ├── README.md                 #   Driving models, running TCP (downloads), adding a model
 │   ├── models/cruise.py          #   Reference model: hold a speed
+│   ├── models/tcp.py             #   TCP adapter (imports Bench2DriveZoo from TCP_CODE_DIR)
 │   ├── navigation/               #   map_source (fetch), route_planner (plan), route_input (model input), navigator
 │   └── inputs/                   #   video.py (decode AVTP video), can_state.py (ego state from CAN)
 │
@@ -412,6 +415,18 @@ The decision engine in the vehicle controls module can run a **driving model** t
 - If the model stops producing commands (older than 200 ms), the keyboard's control is sent instead.
 
 Models only see the decision engine's inputs: camera frames from AVTP, the ego state read from CAN (GNSS, compass, speed, IMU) and, for models that need one, a route. The route comes from `autonomy/navigation/`, split into three steps: `map_source.py` **fetches** the road map from CARLA (read-only, the only thing taken from the simulator; `--carla-host`/`--carla-port`), `route_planner.py` **plans** a route to a random goal with CARLA's `GlobalRoutePlanner`, and `route_input.py` turns route + GNSS/compass from CAN into the model **input** (target point in the car's frame and a command such as turn left/right). `navigator.py` replans when the goal is reached or the car leaves the route. `cruise` is a minimal reference model (holds a speed, drives straight) in `autonomy/models/cruise.py`. A new model implements `DrivingModel` from `autonomy/interfaces.py` and registers itself in `autonomy/registry.py`.
+
+### Optional: TCP drives the car
+
+[TCP](https://github.com/Thinklab-SJTU/Bench2DriveZoo) (trained for Bench2Drive) can drive the car from three front cameras streamed over AVTP, the ego state read from CAN and a route planned on the map:
+
+```bash
+export TCP_CODE_DIR=/path/to/Bench2DriveZoo   # git clone -b tcp/admlp https://github.com/Thinklab-SJTU/Bench2DriveZoo.git
+export TCP_CKPT=/path/to/tcp_b2d.ckpt          # https://huggingface.co/rethinklab/Bench2DriveZoo/resolve/main/tcp_b2d.ckpt
+./1_up_environment.sh --tcp                     # then press Y in the vehicle controls window
+```
+
+Downloads, requirements (a CUDA GPU), expected behaviour and the licence of TCP's code (CC BY-NC-ND 4.0, so it is not included in this repository) are described in [`autonomy/README.md`](autonomy/README.md).
 
 ### Run logs
 
