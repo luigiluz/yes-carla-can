@@ -13,7 +13,14 @@ KeyboardSenderControl sending the final control on CAN. Y is pressed once
   * it stays close to the planned route (within about a lane)
   * no collision reported on CAN
 
-Saves drive.csv (time, speed, command, controls, distance to route),
+Options: --goal <spawn index> (drive there; TCP must hand back control at the
+goal), --tcp-profile <name> (data/models/tcp_profiles/), --keep-traffic-lights
+(lights cycle; default all green), --traffic <n> (autopilot cars, approximate).
+Prints how long the car stood still while braking and why (red light, vehicle
+ahead, nothing obvious) and which TCP branch asked for the brake.
+
+Saves drive.csv (time, speed, command, controls, both branches' brakes, traffic
+light, vehicle ahead, distance to route),
 tcp_input_<t>.png (the stitched image TCP saw) and route.png.
 Needs TCP_CODE_DIR and TCP_CKPT, and CARLA at Epic quality (TCP does not drive
 on the Low-quality render): CARLA_QUALITY=Epic tools/verify/run_isolated.sh ...
@@ -51,6 +58,31 @@ DBC = "data/carla.dbc"
 RIG = "data/camera_rigs/tcp.json"
 
 
+def vehicle_ahead(world, hero, max_dist=30.0, half_width=2.5):
+    """Distance (m) to the nearest vehicle in the hero's lane corridor ahead, or None."""
+    tf = hero.get_transform()
+    fwd, right, loc = tf.get_forward_vector(), tf.get_right_vector(), tf.location
+    best = None
+    for v in world.get_actors().filter("vehicle.*"):
+        if v.id == hero.id:
+            continue
+        d = v.get_location() - loc
+        ahead = d.x * fwd.x + d.y * fwd.y
+        side = d.x * right.x + d.y * right.y
+        if 0 < ahead < max_dist and abs(side) < half_width and (best is None or ahead < best):
+            best = ahead
+    return best
+
+
+def stop_reason(row):
+    """Why the car is standing still while TCP brakes (for the stop summary)."""
+    if row["light"] in ("Red", "Yellow"):
+        return "red/yellow light"
+    if row["vehicle_ahead_m"] != "":
+        return "vehicle ahead"
+    return "nothing obvious"
+
+
 class EventCounter:
     """Counts COLLISION and LANE_INVASION frames on CAN."""
 
@@ -80,11 +112,18 @@ def main():
     parser.add_argument("--seconds", type=float, default=60.0)
     parser.add_argument("--min-distance", type=float, default=30.0)
     parser.add_argument("--seed", type=int, default=3)
+    parser.add_argument("--tcp-profile", default="b2d", help="TCP tuning profile (data/models/tcp_profiles/) or file")
+    parser.add_argument("--goal", type=int, default=None,
+                        help="spawn-point index to drive to (as if clicked on the mini-map); the check then "
+                             "expects TCP to reach it and hand back control")
+    parser.add_argument("--traffic", type=int, default=0,
+                        help="spawn this many autopilot vehicles (approximate: they run on a second, "
+                             "asynchronous Traffic Manager and may drive into the hero car)")
     parser.add_argument("--keep-traffic-lights", action="store_true",
                         help="leave traffic lights cycling (default: all green, so the check measures "
                              "route following, not waiting at red lights)")
     args = parser.parse_args()
-    report = Report(args.out, "check_tcp_drive")
+    report = Report(args.out, f"check_tcp_drive (profile {args.tcp_profile})")
     rig = load_rig(RIG)
 
     proc = subprocess.Popen(
@@ -107,6 +146,24 @@ def main():
                 light.set_state(carla.TrafficLightState.Green)
             world.freeze_all_traffic_lights(True)
 
+        if args.traffic:
+            import carla, random
+            # The client module (which ticks the world) already runs the synchronous
+            # Traffic Manager on port 8000; this process gets its own, asynchronous one.
+            tm = connect(args.host, args.port).get_trafficmanager(8001)
+            tm.set_synchronous_mode(False)
+            bps = world.get_blueprint_library().filter("vehicle.*")
+            bps = [b for b in bps if int(b.get_attribute("number_of_wheels")) == 4]
+            spawned = 0
+            for sp in random.Random(args.seed).sample(world.get_map().get_spawn_points(), args.traffic * 2):
+                v = world.try_spawn_actor(random.Random(spawned).choice(bps), sp)
+                if v is not None:
+                    v.set_autopilot(True, 8001)
+                    spawned += 1
+                if spawned >= args.traffic:
+                    break
+            print(f"[check] spawned {spawned} autopilot vehicles")
+
         # ── the vehicle controls side ──
         pygame.init()
         pygame.display.set_mode((1, 1))
@@ -119,9 +176,13 @@ def main():
         parts.append(events)
         map_info = fetch_map(args.host, args.port)
         navigator = Navigator(map_info, planner=RoutePlanner(map_info.map, seed=args.seed))
-        model = TCPModel()                                    # TCP_CODE_DIR / TCP_CKPT
+        if args.goal is not None:
+            sp = map_info.map.get_spawn_points()[args.goal].location
+            navigator.set_goal((sp.x, sp.y))
+        model = TCPModel(tuning=args.tcp_profile)              # TCP_CODE_DIR / TCP_CKPT
         engine = DecisionEngine(cameras=[c.name for c in rig], model=model,
-                                ego_source=listener.snapshot, route_source=navigator.route_info)
+                                ego_source=listener.snapshot, route_source=navigator.route_info,
+                                on_engage=navigator.reset)
         parts.append(engine)
         receiver = AvtpReceiver("veth-r", output_dir=None, video_window=False,
                                 on_ts_data=engine.on_ts_data, cameras=rig)
@@ -144,7 +205,7 @@ def main():
         t_start = time.time()
         next_sample, next_image = t_start, t_start + 10.0
         steps0 = None
-        while time.time() - t_start < args.seconds:
+        while time.time() - t_start < args.seconds and not navigator.arrived:
             clock.tick(60)
             controller.parse_events(clock, can_net)
             now = time.time()
@@ -167,7 +228,10 @@ def main():
                              "throttle": round(cmd.throttle, 3) if cmd else "", "steer": round(cmd.steer, 3) if cmd else "",
                              "brake": round(cmd.brake, 2) if cmd else "", "dist_to_route": round(d, 2),
                              "step_ms": st["step_ms"],
-                             "light": str(hero.get_traffic_light_state()) if hero.is_at_traffic_light() else ""})
+                             "brake_ctrl": round(model.last.get("brake_ctrl", float("nan")), 3),
+                             "brake_traj": round(model.last.get("brake_traj", float("nan")), 3),
+                             "light": str(hero.get_traffic_light_state()) if hero.is_at_traffic_light() else "",
+                             "vehicle_ahead_m": "" if (va := vehicle_ahead(world, hero)) is None else round(va, 1)})
             if now >= next_image:
                 next_image += 20.0
                 frames = [engine.latest_frame(n) for n in ("left", "front", "right")]
@@ -175,6 +239,7 @@ def main():
                     from PIL import Image
                     Image.fromarray(preprocess_cameras(*(f.image for f in frames))).save(
                         os.path.join(args.out, f"tcp_input_{int(now - t_start):02d}s.png"))
+        elapsed = time.time() - t_start
         st = engine.model_status
         rate = (st["steps"] - steps0) / (time.time() - t_steps0) if steps0 is not None else 0.0
 
@@ -185,11 +250,16 @@ def main():
         if navigator.route_input is not None and len(path) > 1:
             save_plot(os.path.join(args.out, "route.png"), navigator.route_input.route, path)
 
-        report.check(st["engaged"], "TCP stayed engaged (no model error, no takeover)", st["status"])
+        if args.goal is not None:
+            report.check(navigator.arrived and not st["engaged"] and "goal reached" in st["status"],
+                         "TCP reached the chosen goal and handed back control",
+                         f"{st['status']} after {time.time() - t_start:.0f} s, {navigator.last_event}")
+        else:
+            report.check(st["engaged"], "TCP stayed engaged (no model error, no takeover)", st["status"])
         report.check(rate >= 15.0, "TCP ran at close to its 20 Hz rate",
                      f"{rate:.1f} steps/s, {st['step_ms']:.0f} ms per step")
         report.check(travelled >= args.min_distance, "the car drove along the route",
-                     f"{travelled:.0f} m in {args.seconds:.0f} s (B2D agent caps speed near 1.5 m/s)")
+                     f"{travelled:.0f} m in {elapsed:.0f} s, mean {travelled / elapsed:.1f} m/s (profile {args.tcp_profile})")
         if dist_route:
             mean_d = sum(dist_route) / len(dist_route)
             # Integration check, not a driving-quality score: TCP weaves a little and may
@@ -198,7 +268,20 @@ def main():
                          f"mean {mean_d:.2f} m, max {max(dist_route):.2f} m from the route centre line")
         report.check(events.counts["COLLISION"] == 0, "no collision reported on CAN",
                      f"{events.counts['COLLISION']} collision frames, {events.counts['LANE_INVASION']} lane-invasion frames")
-        report.data = {"travelled_m": round(travelled, 1), "steps_per_s": round(rate, 1),
+        # Stops: standing still (< 0.1 m/s) with TCP braking, grouped by what is in front
+        stopped = [r for r in rows if r["engaged"] and r["speed"] < 0.1 and r["brake"] != "" and r["brake"] > 0.5]
+        reasons = defaultdict(float)
+        for r in stopped:
+            reasons[stop_reason(r)] += 0.5
+        branch = defaultdict(float)
+        for r in stopped:
+            branch["ctrl" if r["brake_ctrl"] > 0 and r["brake_traj"] <= 0 else
+                   "traj" if r["brake_traj"] > 0 and r["brake_ctrl"] <= 0 else "both"] += 0.5
+        print(f"[check] standing still and braking: {len(stopped) * 0.5:.0f} s — by reason "
+              f"{dict(reasons)}, by TCP branch asking for the brake {dict(branch)}")
+        report.data = {"stopped_braking_s": len(stopped) * 0.5, "stop_reasons_s": dict(reasons),
+                       "stop_branch_s": dict(branch), "elapsed_s": round(elapsed, 1),
+                       "mean_speed": round(travelled / elapsed, 2), "goal_reached": navigator.arrived,"travelled_m": round(travelled, 1), "steps_per_s": round(rate, 1),
                        "collisions": events.counts["COLLISION"], "lane_invasions": events.counts["LANE_INVASION"],
                        "routes_planned": navigator.routes_planned, "navigation": navigator.last_event}
     finally:
