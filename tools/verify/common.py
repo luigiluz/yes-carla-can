@@ -152,3 +152,41 @@ class Report:
         print(f"\n{self.name}: {'PASSED' if self.passed else 'FAILED'} "
               f"({total - failed}/{total} checks)")
         return 0 if self.passed else 1
+
+
+def straight_road_start(carla_map, length: float = 150.0, step: float = 5.0):
+    """
+    A spawn transform with at least ``length`` metres of junction-free road
+    straight ahead (heading change < 3 degrees), for deterministic driving checks.
+    """
+    best = None
+    for spawn in carla_map.get_spawn_points():
+        wp = carla_map.get_waypoint(spawn.location)
+        if wp is None or wp.is_junction:
+            continue
+        yaw0, travelled, ok = wp.transform.rotation.yaw, 0.0, True
+        while travelled < length:
+            nxt = wp.next(step)
+            if not nxt:
+                ok = False
+                break
+            wp = nxt[0]
+            travelled += step
+            if wp.is_junction or abs((wp.transform.rotation.yaw - yaw0 + 180) % 360 - 180) > 3.0:
+                ok = False
+                break
+        if ok:
+            return spawn
+        best = best or spawn
+    return best
+
+
+def place_hero(world, hero, length: float = 150.0):
+    """Move ``hero`` to the start of a long straight road and stop it."""
+    import carla as _carla
+    spawn = straight_road_start(world.get_map(), length)
+    spawn.location.z += 0.5
+    hero.set_target_velocity(_carla.Vector3D(0, 0, 0))
+    hero.set_transform(spawn)
+    time.sleep(1.5)        # let the client tick a few frames so the car settles
+    return spawn

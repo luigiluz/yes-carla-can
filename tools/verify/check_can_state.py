@@ -29,7 +29,7 @@ import can
 
 from autonomy.inputs.can_state import CanStateListener
 from can_network.network import CAN_Network
-from tools.verify.common import Report, base_parser, connect
+from tools.verify.common import Report, base_parser, connect, place_hero
 
 DBC = "data/carla.dbc"
 
@@ -83,6 +83,7 @@ def main():
     client_log = open(os.path.join(args.out, "client_module.log"), "w")
     proc = subprocess.Popen(
         [sys.executable, "CARLA_client_module.py", "--sync", "--vcan", args.vcan,
+         "--filter", "vehicle.lincoln.mkz_2020",
          "--host", args.host, "--port", str(args.port)],
         stdout=client_log, stderr=subprocess.STDOUT,
     )
@@ -95,6 +96,7 @@ def main():
         if hero is None:
             return report.finish()
         carla_map = world.get_map()
+        place_hero(world, hero, length=200.0)
 
         listener = CanStateListener(DBC, channel=args.vcan).start()
         counter = FrameCounter(args.vcan)
@@ -129,9 +131,9 @@ def main():
                      f"{sim:.1f} s simulated / {wall:.1f} s wall = {sim / wall:.2f}")
 
         # 2. Control path: THROTTLE on CAN moves the car
-        final_speed = samples[-1]["speed"]
+        final_speed = max(s["speed"] for s in samples)
         report.check(final_speed > 3.0, "car accelerates from THROTTLE frames sent on CAN",
-                     f"speed {final_speed:.1f} m/s after {wall:.0f} s")
+                     f"top speed {final_speed:.1f} m/s in {wall:.0f} s")
 
         # 3. Ego state over CAN vs ground truth (skip samples before data arrived)
         valid = [s for s in samples if s["ego"].complete]

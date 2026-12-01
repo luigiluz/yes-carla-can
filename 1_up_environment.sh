@@ -9,12 +9,15 @@ MAP="${MAP:-}"
 AVTP="${AVTP:-0}"
 CAMERA_RIG="${CAMERA_RIG:-}"
 VIDEO_STREAM="${VIDEO_STREAM:-}"
+MODEL="${MODEL:-}"
+MODEL_CONFIG="${MODEL_CONFIG:-}"
 AVTP_DIR="${SCRIPT_DIR}/avtp_network"
 LOGS_DIR="${SCRIPT_DIR}/traffic_logs"
 
 usage() {
     cat <<EOF
 Usage: $0 [-h|--help] [--dbc <path>] [--vcan <name>] [--map <name>] [--avtp] [--camera-rig <file>] [--video-stream <camera>]
+          [--model <name> [--model-config <json>]]
 
 Start the "Yes, CARLA CAN" simulation environment.
 
@@ -51,6 +54,12 @@ Options:
   --video-stream <camera>
                   Camera shown in the live ffplay window (default: the first
                   camera of the rig). Requires --avtp.
+  --model <name>  Driving model run by the decision engine in the vehicle
+                  controls module (e.g. cruise). Press Y in the vehicle
+                  controls window to engage it; braking disengages it.
+  --model-config <json>
+                  Model configuration (JSON object or file), e.g.
+                  '{"target_speed": 8}'
 
 Environment variables:
   CARLA_FOLDER_NAME     Directory where CARLA is installed (default: carla-0-9-15)
@@ -61,6 +70,7 @@ Environment variables:
   AVTP                  Set to 1 to enable the AVTP camera stream (same as --avtp)
   CAMERA_RIG            Camera rig file, overridden by --camera-rig if provided
   VIDEO_STREAM          Camera shown in ffplay, overridden by --video-stream if provided
+  MODEL, MODEL_CONFIG   Driving model and its config, overridden by --model / --model-config
   VK_ICD_FILENAMES      Force a specific Vulkan ICD file (skips auto-detection)
 EOF
 }
@@ -75,6 +85,8 @@ while [[ $# -gt 0 ]]; do
         --avtp) AVTP=1; shift ;;
         --camera-rig) CAMERA_RIG="$2"; shift 2 ;;
         --video-stream) VIDEO_STREAM="$2"; shift 2 ;;
+        --model) MODEL="$2"; shift 2 ;;
+        --model-config) MODEL_CONFIG="$2"; shift 2 ;;
         *) echo "Unknown argument: $1"; usage; exit 1 ;;
     esac
 done
@@ -219,6 +231,11 @@ if [[ "${AVTP}" -eq 1 ]]; then
 fi
 
 echo "Starting vehicle controls module..."
+if [[ -n "${MODEL}" ]]; then
+    VC_ARGS+=(--model "${MODEL}")
+    [[ -n "${MODEL_CONFIG}" ]] && VC_ARGS+=(--model-config "${MODEL_CONFIG}")
+    echo "Driving model: ${MODEL} (press Y in the vehicle controls window to engage it)"
+fi
 sudo -E "${PYTHON_EXEC}" "${SCRIPT_DIR}/vehicle_controls_module.py" "${VC_ARGS[@]}" &
 
 echo "Environment is completely up!"

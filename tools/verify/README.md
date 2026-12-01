@@ -28,6 +28,7 @@ Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
 | `check_receiver.py` | Paced at 20 Hz real time (`--fast`: as fast as possible, a stress test). `AvtpReceiver` splits the streams: no loss, one `avtp_<camera>.ts` per camera that `ffprobe` decodes at the rig's resolution with every frame, and the decision engine gets each camera's data |
 | `check_decoding.py` | The decision engine decodes every camera at its frame rate with no errors; each decoded frame matches CARLA's image of that camera (PSNR ≥ 20 dB) and is clearly not another camera's (≥ 8 dB margin). Saves `decoded_stitched.png` |
 | `check_can_state.py` | Runs the real `CARLA_client_module.py --sync` headless: ~20 ticks per wall second (real time), THROTTLE sent on CAN moves the car, and SPEED/GNSS/IMU_COMPASS read back from CAN match CARLA's ground truth; SPEED arrives at its 50 ms cycle |
+| `check_model_control.py` | Real client module plus the vehicle controls' `KeyboardSenderControl` and `DecisionEngine` (keys simulated): with the model OFF the car stays still; **Y** engages the `cruise` model, which drives the car to its target speed through THROTTLE frames on CAN; **S** disengages it and THROTTLE on CAN returns to 0 |
 
 Notes:
 
@@ -35,5 +36,8 @@ Notes:
   memory). Set `VERIFY_FORCE=1` to run anyway.
 - The namespace gets one non-loopback IPv4 address (`10.254.0.1` on a spare
   veth); without it the CARLA client cannot resolve `127.0.0.1`.
+- Driving checks start the client module with a fixed vehicle and move it to
+  the start of a long straight road, so results do not depend on the random
+  spawn point.
 - Checks that need your screen or keyboard (ffplay and pygame windows, keys)
   are not covered here.

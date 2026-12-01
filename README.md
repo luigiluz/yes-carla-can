@@ -100,9 +100,13 @@ yes-carla-can/
 │   ├── test_decision_engine.py   #   Tests for the decision engine
 │   ├── test_camera_rig.py        #   Tests for camera rig loading
 │   ├── test_video_decoding.py    #   End-to-end encode → AVTP → decode tests
-│   └── test_can_state.py         #   Tests for the ego state read from CAN
+│   ├── test_can_state.py         #   Tests for the ego state read from CAN
+│   └── test_model_arbitration.py #   Tests for driver / model arbitration
 │
-├── autonomy/                     # Decision engine inputs
+├── autonomy/                     # Driving models and their inputs (used by the decision engine)
+│   ├── interfaces.py             #   Observation / DriveCommand / ModelSpec / DrivingModel contract
+│   ├── registry.py               #   --model name -> model
+│   ├── models/cruise.py          #   Reference model: hold a speed
 │   └── inputs/                   #   video.py (decode AVTP video), can_state.py (ego state from CAN)
 │
 ├── tools/verify/                 # Automated CARLA-in-the-loop checks, no sudo (see its README)
@@ -391,6 +395,21 @@ Several cameras can be streamed at once, one AVTP stream each, with a camera rig
 ```
 
 `--video-stream` picks the camera shown in ffplay (default: the first of the rig). If the ffplay window does not appear, run `xhost +local:root` and start again. All details are in [`avtp_network/README.md`](avtp_network/README.md).
+
+### Optional: driving models
+
+The decision engine in the vehicle controls module can run a **driving model** that drives the car through the same CAN messages as the keyboard:
+
+```bash
+./1_up_environment.sh --model cruise --model-config '{"target_speed": 8}'
+```
+
+- Press **Y** in the vehicle controls window to engage the model; its state and last command are shown at the top of that window.
+- While the model drives, it sets throttle, steer and brake (forward gear); lights, blinkers, doors and the hand brake stay with the keyboard.
+- **Braking (S / ↓) or the hand brake (SPACE) disengages the model** (driver takeover); press Y again to re-engage it.
+- If the model stops producing commands (older than 200 ms), the keyboard's control is sent instead.
+
+Models only see the decision engine's inputs: camera frames from AVTP, the ego state read from CAN (GNSS, compass, speed, IMU) and, later, a route. `cruise` is a minimal reference model (holds a speed, drives straight) in `autonomy/models/cruise.py`. A new model implements `DrivingModel` from `autonomy/interfaces.py` and registers itself in `autonomy/registry.py`.
 
 ### Run logs
 

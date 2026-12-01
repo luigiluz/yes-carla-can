@@ -11,6 +11,7 @@ import can_network
 from can_network import VCAN_CHANNEL
 from can_network.dbc import ACTUATION_SENDERS, MESSAGE_SENDERS
 from autonomy.inputs.can_state import CanStateListener
+from autonomy.registry import parse_config
 from decision_engine import DecisionEngine
 
 try:
@@ -36,6 +37,7 @@ try:
         K_s,
         K_w,
         K_x,
+        K_y,
         K_z,
     )
 except ImportError:
@@ -54,7 +56,8 @@ class KeyboardSenderControl(object):
         # Optional camera -> decision engine stage between driver input and CAN
         self._decision_engine = decision_engine
 
-        self._control = carla.VehicleControl()
+        self._control = carla.VehicleControl()       # driver's control (keyboard state)
+        self._sent_control = self._control            # what goes on CAN (after the decision engine)
         self._ackermann_control = carla.VehicleAckermannControl()
         self._lights = carla.VehicleLightState.NONE
 
@@ -81,7 +84,7 @@ class KeyboardSenderControl(object):
                 method = getattr(self._can_net, MESSAGE_SENDERS[msg_name], None)
                 if method is not None:
                     try:
-                        method(self._control)
+                        method(self._sent_control)
                     except Exception as e:
                         print(f"[CAN] Failed to send {msg_name}: {e}")
                 else:
@@ -152,6 +155,11 @@ class KeyboardSenderControl(object):
             elif event.type == pygame.KEYUP:
                 if self._is_quit_shortcut(event.key):
                     return True
+                elif event.key == K_y:
+                    if self._decision_engine is not None and self._decision_engine.model is not None:
+                        self._decision_engine.toggle()
+                    else:
+                        print("[Decision engine] no driving model (start with --model <name>)")
                 elif event.key == K_o:
                     try:
                         can_network.send_switch_door_state_msg()
@@ -196,16 +204,19 @@ class KeyboardSenderControl(object):
         self._parse_vehicle_keys(pygame.key.get_pressed(), clock.get_time())
         self._control.reverse = self._control.gear < 0
 
-        # Camera -> [decision engine] -> vehicle controls
+        # Camera -> [decision engine] -> vehicle controls. The driver's control
+        # is kept separately so a driving model never leaks into keyboard state.
+        self._sent_control = self._control
         if self._decision_engine is not None:
-            self._control = self._decision_engine.apply(self._control)
+            self._sent_control = self._decision_engine.apply(self._control)
+        sent = self._sent_control
 
         # Automatic light flags
-        if self._control.brake:
+        if sent.brake:
             current_lights |= carla.VehicleLightState.Brake
         else:
             current_lights &= ~carla.VehicleLightState.Brake
-        if self._control.reverse:
+        if sent.reverse:
             current_lights |= carla.VehicleLightState.Reverse
         else:
             current_lights &= ~carla.VehicleLightState.Reverse
@@ -259,7 +270,8 @@ def start_avtp_receiver(interface, log_dir, video_window, decision_engine,
 
 def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                          avtp=False, avtp_interface="veth-r", log_dir=None,
-                         video_window=True, camera_rig=None, video_stream=None):
+                         video_window=True, camera_rig=None, video_stream=None,
+                         model_name=None, model_config=None):
     print("Starting keyboard parser loop")
     pygame.init()
     pygame.font.init()
@@ -283,6 +295,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         (pygame.K_w, "W", "Move Forward"),
         (pygame.K_i, "I", "Interior Light"),
         (pygame.K_o, "O", "Doors"),
+        (pygame.K_y, "Y", "Model on/off"),
         (pygame.K_a, "A", "Move Left"),
         (pygame.K_s, "S", "Brake"),
         (pygame.K_d, "D", "Move Right"),
@@ -306,6 +319,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         "W": (2, 1),
         "I": (8, 1),
         "O": (9, 1),
+        "Y": (6, 1),
         "A": (1.5, 2),
         "S": (2.5, 2),
         "D": (3.5, 2),
@@ -414,12 +428,26 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         print(f"[CAN state] Could not listen on CAN: {exc}")
     decision_engine = None
     receiver = None
+    cameras = []
     if avtp:
         from sensors.camera_rig import load_rig
-
         cameras = load_rig(camera_rig)
-        # Decodes every camera's H.264 stream into frames (camera -> decision engine)
-        decision_engine = DecisionEngine(cameras=[c.name for c in cameras])
+
+    driving_model = None
+    if model_name:
+        from autonomy.registry import create_model
+        driving_model = create_model(model_name, model_config)
+        print(f"[Decision engine] driving model '{driving_model.name}' loaded; press Y to engage it")
+
+    if avtp or driving_model is not None:
+        # Decodes every camera's H.264 stream into frames and runs the driving
+        # model (camera -> decision engine -> vehicle controls)
+        decision_engine = DecisionEngine(
+            cameras=[c.name for c in cameras],
+            model=driving_model,
+            ego_source=ego_listener.snapshot if ego_listener else None,
+        )
+    if avtp:
         receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine,
                                        cameras=cameras, video_stream=video_stream)
 
@@ -455,6 +483,8 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                 screen.blit(label_surf, label_rect)
 
             status = [ego_status_line(ego_listener.snapshot() if ego_listener else None)]
+            if decision_engine is not None and decision_engine.model is not None:
+                status.append(model_status_line(decision_engine.model_status))
             if receiver is not None:
                 status += avtp_status_lines(receiver.stats, receiver.is_running(),
                                             decision_engine.stats)
@@ -484,6 +514,21 @@ def ego_status_line(ego):
     parts.append(f"hdg {ego.compass:.0f}\u00b0" if ego.compass is not None else "hdg -")
     parts.append(f"gps {ego.lat:.5f},{ego.lon:.5f}" if ego.lat is not None else "gps -")
     return "ego " + " | ".join(parts)
+
+
+def model_status_line(st):
+    """One-line summary of the driving model: state and last command."""
+    line = f"model {st['model']}: {st['status']}"
+    if st["engaged"]:
+        cmd = st["command"]
+        if st["waiting_for"]:
+            line += f" | waiting for {st['waiting_for']}"
+        elif cmd is not None:
+            line += (f" | thr {cmd.throttle:.2f} str {cmd.steer:+.2f} brk {cmd.brake:.2f}"
+                     f" | {st['step_ms']:.0f} ms")
+    else:
+        line += " (Y to engage)"
+    return line
 
 
 def avtp_status_lines(stats, running, engine_stats=None):
@@ -536,6 +581,7 @@ def print_key_bindings():
         ("I",            "Toggle interior light"),
         ("Z",            "Toggle left blinker"),
         ("X",            "Toggle right blinker"),
+        ("Y",            "Driving model on/off (--model); braking turns it off"),
         ("ESC / Ctrl+Q", "Quit"),
     ]
     col_w = max(len(k) for k, _ in bindings) + 2
@@ -588,6 +634,17 @@ def main():
         help="Camera shown in the ffplay window (default: first camera of the rig)",
     )
     parser.add_argument(
+        "--model",
+        default=None,
+        help="Driving model run by the decision engine; press Y to engage it "
+             "(available: cruise)",
+    )
+    parser.add_argument(
+        "--model-config",
+        default=None,
+        help="Model configuration: a JSON object or the path of a JSON file",
+    )
+    parser.add_argument(
         "--no-video-window",
         action="store_true",
         help="Do not open the live ffplay window for the AVTP stream",
@@ -609,6 +666,8 @@ def main():
             video_window=not args.no_video_window,
             camera_rig=args.camera_rig,
             video_stream=args.video_stream,
+            model_name=args.model,
+            model_config=parse_config(args.model_config),
         )
     except (KeyboardInterrupt, SystemExit):
         print("\nCancelled by user. Bye!")
