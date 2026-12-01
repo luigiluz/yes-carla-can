@@ -7,12 +7,13 @@ DBC_PATH="${DBC_PATH:-data/carla.dbc}"
 VCAN_INTERFACE="${VCAN_INTERFACE:-vcan0}"
 MAP="${MAP:-}"
 AVTP="${AVTP:-0}"
+CAMERA_RIG="${CAMERA_RIG:-}"
 AVTP_DIR="${SCRIPT_DIR}/avtp_network"
 LOGS_DIR="${SCRIPT_DIR}/traffic_logs"
 
 usage() {
     cat <<EOF
-Usage: $0 [-h|--help] [--dbc <path>] [--vcan <name>] [--map <name>] [--avtp]
+Usage: $0 [-h|--help] [--dbc <path>] [--vcan <name>] [--map <name>] [--avtp] [--camera-rig <file>]
 
 Start the "Yes, CARLA CAN" simulation environment.
 
@@ -41,6 +42,10 @@ Options:
                   If omitted, the client uses the map currently loaded by CARLA.
   --avtp          Enable the AVTP camera stream (virtual Ethernet network + hood
                   camera sent over IEEE 1722). Disabled by default.
+  --camera-rig <file>
+                  Camera rig JSON streamed over AVTP, one stream per camera
+                  (default: data/camera_rigs/hood.json). Requires --avtp.
+                  e.g. data/camera_rigs/tcp.json for TCP's 3 front cameras.
 
 Environment variables:
   CARLA_FOLDER_NAME     Directory where CARLA is installed (default: carla-0-9-15)
@@ -49,6 +54,7 @@ Environment variables:
   VCAN_INTERFACE        Virtual CAN interface name, overridden by --vcan if provided (default: vcan0)
   MAP                   CARLA map name, overridden by --map if provided
   AVTP                  Set to 1 to enable the AVTP camera stream (same as --avtp)
+  CAMERA_RIG            Camera rig file, overridden by --camera-rig if provided
   VK_ICD_FILENAMES      Force a specific Vulkan ICD file (skips auto-detection)
 EOF
 }
@@ -61,9 +67,20 @@ while [[ $# -gt 0 ]]; do
         --vcan) VCAN_INTERFACE="$2"; shift 2 ;;
         --map) MAP="$2"; shift 2 ;;
         --avtp) AVTP=1; shift ;;
+        --camera-rig) CAMERA_RIG="$2"; shift 2 ;;
         *) echo "Unknown argument: $1"; usage; exit 1 ;;
     esac
 done
+
+if [[ -n "${CAMERA_RIG}" ]]; then
+    if [[ "${AVTP}" -ne 1 ]]; then
+        echo "Error: --camera-rig requires --avtp"; exit 1
+    fi
+    if [[ ! -f "${CAMERA_RIG}" ]]; then
+        echo "Error: camera rig file not found: ${CAMERA_RIG}"; exit 1
+    fi
+    CAMERA_RIG="$(cd "$(dirname "${CAMERA_RIG}")" && pwd)/$(basename "${CAMERA_RIG}")"
+fi
 
 # Exporta o diretório do projeto para o PYTHONPATH (preservado pelo sudo -E)---- para evitar problemas com importaco de modulos
 export PYTHONPATH="${SCRIPT_DIR}:${PYTHONPATH:-}"
@@ -166,6 +183,10 @@ if [[ -n "${MAP}" ]]; then
 fi
 if [[ "${AVTP}" -eq 1 ]]; then
     CLIENT_ARGS+=(--avtp)
+    if [[ -n "${CAMERA_RIG}" ]]; then
+        echo "Camera rig: ${CAMERA_RIG}"
+        CLIENT_ARGS+=(--camera-rig "${CAMERA_RIG}")
+    fi
 fi
 
 

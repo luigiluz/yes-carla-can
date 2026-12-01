@@ -1,0 +1,7 @@
+{
+  "description": "Single hood camera (the original AVTP stream). Default rig.",
+  "cameras": [
+    {"name": "hood", "stream_id": "0xAABBCCDDEEFF0001", "mount": "hood",
+     "width": 960, "height": 400, "fov": 90, "fps": 30}
+  ]
+}

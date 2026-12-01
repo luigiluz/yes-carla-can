@@ -1,0 +1,14 @@
+{
+  "description": "TCP (Bench2DriveZoo) front cameras: same poses and fov as tcp_b2d_agent.py, rendered at half of 1600x900.",
+  "cameras": [
+    {"name": "front", "stream_id": "0xAABBCCDDEEFF0011",
+     "x": 0.80, "y": 0.00, "z": 1.60, "roll": 0.0, "pitch": 0.0, "yaw": 0.0,
+     "width": 800, "height": 450, "fov": 70, "fps": 20},
+    {"name": "left", "stream_id": "0xAABBCCDDEEFF0012",
+     "x": 0.27, "y": -0.55, "z": 1.60, "roll": 0.0, "pitch": 0.0, "yaw": -55.0,
+     "width": 800, "height": 450, "fov": 70, "fps": 20},
+    {"name": "right", "stream_id": "0xAABBCCDDEEFF0013",
+     "x": 0.27, "y": 0.55, "z": 1.60, "roll": 0.0, "pitch": 0.0, "yaw": 55.0,
+     "width": 800, "height": 450, "fov": 70, "fps": 20}
+  ]
+}

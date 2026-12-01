@@ -116,13 +116,13 @@ def game_loop(args):
             can_display.render(display)
             # Render PiP last so it sits above all other overlays.
             
-            if world.rgb_camera_sensor is not None:
-
+            # Only the first camera of the rig is shown.
+            if world.camera_sensors:
+                pip_camera = world.camera_sensors[0]
                 disp_w, disp_h = display.get_size()
-              
-                pip_w = world.rgb_camera_sensor.DISPLAY_WIDTH
-                pip_h = world.rgb_camera_sensor.DISPLAY_HEIGHT
-                world.rgb_camera_sensor.render(
+                pip_w = pip_camera.DISPLAY_WIDTH
+                pip_h = pip_camera.DISPLAY_HEIGHT
+                pip_camera.render(
                     display, pos=(disp_w - pip_w - 10, disp_h - pip_h - 10)
                 )
             pygame.display.flip()
@@ -229,7 +229,14 @@ def main():
     argparser.add_argument(
         "--avtp",
         action="store_true",
-        help="Stream the hood camera over the AVTP virtual network (requires the network from 1_up_environment.sh --avtp)",
+        help="Stream the camera rig over the AVTP virtual network (requires the network from 1_up_environment.sh --avtp)",
+    )
+    argparser.add_argument(
+        "--camera-rig",
+        metavar="FILE",
+        default=None,
+        help="Camera rig JSON streamed with --avtp, one AVTP stream per camera "
+             "(default: data/camera_rigs/hood.json)",
     )
     args = argparser.parse_args()
 

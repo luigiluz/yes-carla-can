@@ -6,6 +6,7 @@ import carla
 from sensors import *
 from gui.functions import *
 from gui.camera_manager import CameraManager
+from sensors.camera_rig import load_rig
 
 class World(object):
     def __init__(self, carla_world, hud, args, can_net):
@@ -28,13 +29,14 @@ class World(object):
         self.imu_sensor = None
         self.radar_sensor = None
         self.camera_manager = None
-        self.rgb_camera_sensor = None
+        self.camera_sensors = []      # one RGBCameraSensor per rig camera (AVTP)
         self._weather_presets = find_weather_presets()
         self._weather_index = 0
         self._actor_filter = args.filter
         self._actor_generation = args.generation
         self._gamma = args.gamma
         self.avtp = getattr(args, 'avtp', False)
+        self.camera_rig = load_rig(getattr(args, 'camera_rig', None)) if self.avtp else []
         self.restart()
         self.world.on_tick(hud.on_world_tick)
         self.recording_enabled = False
@@ -112,8 +114,9 @@ class World(object):
         self.camera_manager = CameraManager(self.player, self.hud, self._gamma)
         self.camera_manager.transform_index = cam_pos_index
         self.camera_manager.set_sensor(cam_index, notify=False)
-        if self.avtp:
-            self.rgb_camera_sensor = RGBCameraSensor(self.player, self._gamma)
+        self.camera_sensors = [
+            RGBCameraSensor(self.player, spec, self._gamma) for spec in self.camera_rig
+        ]
         actor_type = get_actor_display_name(self.player)
         self.hud.notification(actor_type)
 
@@ -176,10 +179,11 @@ class World(object):
         if self.radar_sensor is not None:
             self.toggle_radar()
 
-        # 1. Encerra limpadamente a câmera de streaming (fecha socket RAW + encoder + ator CARLA)
-        if self.rgb_camera_sensor is not None:
-            self.rgb_camera_sensor.destroy()
-            self.rgb_camera_sensor = None
+        # 1. Encerra limpadamente as câmeras de streaming (fecha socket RAW + encoder + ator CARLA)
+        if self.camera_sensors:
+            for camera in self.camera_sensors:
+                camera.destroy()
+            self.camera_sensors = []
             self.camera_manager.index = None
 
         # 2. Encerra o sensor da câmera principal

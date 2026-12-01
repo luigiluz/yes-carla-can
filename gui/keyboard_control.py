@@ -105,10 +105,12 @@ class KeyboardControl(object):
 
 
                 elif event.key == K_m:
-                    if hasattr(world, 'rgb_camera_sensor') and world.rgb_camera_sensor is not None:
-                        world.rgb_camera_sensor.toggle_camera()
-                        status = "Ligada" if world.rgb_camera_sensor.enabled else "Desligada"
-                        world.hud.notification(f"Câmera AVTP {status}")
+                    if getattr(world, 'camera_sensors', None):
+                        for camera in world.camera_sensors:
+                            camera.toggle_camera()
+                        status = "Ligada" if world.camera_sensors[0].enabled else "Desligada"
+                        world.hud.notification(
+                            f"Câmeras AVTP ({len(world.camera_sensors)}) {status}")
                     else:
                         world.hud.notification("AVTP disabled (start with --avtp)")
 
