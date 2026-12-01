@@ -35,10 +35,25 @@ controls window shows the model's state, the last command, the route command
 and the distance to the goal.
 
 For models that need a route (TCP), the window also has a **route mini-map** on
-the right (north up): grey roads, the planned route in blue with the points the
-model is given, the current target point in yellow, the goal in red and the car
-in green (from GNSS and compass). It is drawn only in that window, never in
-the simulator, so the cameras and the model's input are unaffected.
+the right (the whole map, north up): grey roads, the planned route in blue with
+the points the model is given, the current target point in yellow, the goal in
+red and the car in green (from GNSS and compass). It is drawn only in that
+window, never in the simulator, so the cameras and the model's input are
+unaffected.
+
+### Choosing the route
+
+| Action | Effect |
+|---|---|
+| **Left-click** on the mini-map | That point (snapped to the nearest lane) becomes the goal. Model off: the route is shown; model on: it re-routes at once |
+| **Right-click** on the mini-map | Forget the chosen goal: random goals again |
+| **Y** (engage) | A new route from where the car is now, to the chosen goal, or to a random goal ≥ 100 m away if none was chosen |
+| Car > 15 m from the route | A new route to the **same** goal |
+| Goal reached (< 5 m) | The model disengages ("goal reached") and the driver has control; click a new goal or press Y for a random one |
+
+Route points the car has driven past are dropped even if it passed them more
+than 4 m away (e.g. after a takeover or a lane drift), so the target the model
+gets is never behind the car.
 
 ## Running TCP
 
@@ -91,9 +106,9 @@ PYTHONPATH=. python -m autonomy.models.tcp --self-check
 `TCP_CKPT` before starting anything.
 
 1. Drive off with the keyboard if you like (vehicle controls window).
-2. Press **Y**: TCP plans a route to a random goal from the car's GNSS position
-   and starts driving. A new route is planned when the goal is reached or the
-   car leaves the route.
+2. Optionally click a goal on the route mini-map. Press **Y**: TCP plans a
+   route from the car's GNSS position (to your goal, or a random one) and starts
+   driving; at the goal it hands control back (see *Choosing the route*).
 3. Press **S** to take over; **Y** to give control back.
 
 The ffplay window shows the front camera (`--video-stream left|right` to change).

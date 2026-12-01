@@ -47,8 +47,9 @@ except ImportError:
 class KeyboardSenderControl(object):
     """Class that handles keyboard input and periodic CAN message sending."""
 
-    def __init__(self, can_net, start_in_autopilot=False, decision_engine=None):
+    def __init__(self, can_net, start_in_autopilot=False, decision_engine=None, on_click=None):
         self._autopilot_enabled = start_in_autopilot
+        self._on_click = on_click          # on_click(pos, button): mouse clicks (route mini-map)
         self._ackermann_enabled = False
         self._ackermann_reverse = 1
 
@@ -152,6 +153,8 @@ class KeyboardSenderControl(object):
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return True
+            elif event.type == pygame.MOUSEBUTTONUP and self._on_click is not None:
+                self._on_click(event.pos, event.button)
             elif event.type == pygame.KEYUP:
                 if self._is_quit_shortcut(event.key):
                     return True
@@ -475,7 +478,18 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine,
                                        cameras=cameras, video_stream=video_stream)
 
-    controller = KeyboardSenderControl(can_net, decision_engine=decision_engine)
+    def on_click(pos, button):
+        """Route mini-map: left click chooses the goal, right click goes back to random goals."""
+        if route_map is None or not route_map_rect.collidepoint(pos):
+            return
+        if button == 1:
+            xy = route_map.to_world(pos[0] - route_map_rect.left, pos[1] - route_map_rect.top)
+            if xy is not None:
+                navigator.set_goal(xy)
+        elif button == 3:
+            navigator.clear_goal()
+
+    controller = KeyboardSenderControl(can_net, decision_engine=decision_engine, on_click=on_click)
     scheduled = [f"{name}({int(iv[0] * 1000)}ms)" for name, iv in sorted(controller._msg_timers.items())]
     print(f"[CAN] DBC loaded: {dbc_path}")
     print(f"[CAN] Periodic messages scheduled: {' '.join(scheduled)}")
@@ -514,9 +528,12 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                                             decision_engine.stats)
             draw_status(screen, status, status_area, status_font_px)
             if route_map is not None:
-                route_map.draw(screen, route_map_rect, route_input=navigator.route_input,
-                               ego=ego_listener.snapshot() if ego_listener else None,
-                               route_info=decision_engine.model_status["route"])
+                ego = ego_listener.snapshot() if ego_listener else None
+                if not decision_engine.engaged:
+                    navigator.preview(ego)              # show the route to a newly clicked goal
+                route_map.draw(screen, route_map_rect, route_input=navigator.route_input, ego=ego,
+                               route_info=decision_engine.model_status["route"], goal=navigator.goal,
+                               note="Goal reached: click a new goal" if navigator.arrived else None)
 
             pygame.display.flip()
 

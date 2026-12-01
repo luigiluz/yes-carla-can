@@ -86,6 +86,40 @@ def main():
         print(f"  {i / last:.0%} along the route: goal/target/car drawn {drawn}, heading {ego.compass:.0f} deg, "
               f"{info.distance_to_goal:.0f} m to goal, command {info.command}")
     report.check(navigator.routes_planned == 1, "no replanning while following the route", navigator.last_event)
+
+    # ── the user's stuck case: driven 5 m beside the route, the target must stay ahead ──
+    import math
+    from autonomy.navigation.geo import to_ego_frame
+    navigator.reset()
+    navigator.route_info(ego_at(*dense_start, heading(dense[0][:2], dense[3][:2])))
+    route = navigator.route_input.route
+    behind = 0
+    for i in range(0, int(0.6 * len(route.dense)) - 3):
+        (x, y, _), (nx, ny, _) = route.dense[i], route.dense[i + 3]
+        h = heading((x, y), (nx, ny))
+        ux, uy = (nx - x), (ny - y)
+        n = math.hypot(ux, uy) or 1.0
+        ox, oy = x - uy / n * 5.0, y + ux / n * 5.0               # 5 m to the side
+        info = navigator.route_info(ego_at(ox, oy, h))
+        if info is not None and info.target_point[0] < -0.5:
+            behind += 1
+    report.check(behind == 0, "driven 5 m beside the route, the target point is never behind the car",
+                 f"{behind} positions with the target behind")
+
+    # ── choosing the goal with a click on the mini-map ──
+    far = max(roads, key=lambda p: math.hypot(p[0] - dense_start[0], p[1] - dense_start[1]))
+    view.draw(screen, rect, route_input=navigator.route_input, ego=ego_at(*dense_start, 0.0))
+    sx, sy = view.to_screen(*far)
+    clicked = view.to_world(sx + 6, sy + 6)                       # a few pixels off the lane
+    goal = navigator.set_goal(clicked)
+    snapped = math.hypot(goal[0] - clicked[0], goal[1] - clicked[1])
+    navigator.preview(ego_at(*dense_start, 0.0))
+    route = navigator.route_input.route if navigator.route_input else None
+    end = math.hypot(route.goal[0] - goal[0], route.goal[1] - goal[1]) if route else float("inf")
+    report.check(route is not None and end < 5.0, "a click on the map plans a route to that point",
+                 f"click snapped {snapped:.1f} m to a lane, route {route.length if route else 0:.0f} m ends {end:.1f} m from it")
+    view.draw(screen, rect, route_input=navigator.route_input, ego=ego_at(*dense_start, 0.0), goal=navigator.goal)
+    pygame.image.save(screen, os.path.join(args.out, "route_map_goal_click.png"))
     report.check(ok, "goal, target point and car drawn at their positions (start, middle, end)")
     report.check(max(timings) < 5.0, "drawing is fast enough for the 60 Hz window",
                  f"{max(timings):.2f} ms per frame")

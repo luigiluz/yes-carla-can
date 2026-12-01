@@ -56,3 +56,36 @@ def test_no_route_yet_shows_car(screen):
     view.draw(screen, rect, ego=ego_at(5.0, 5.0, 0.0))
     assert colour_near(screen, rect, view, (5.0, 5.0), rm.CAR)
     view.draw(screen, rect, ego=None)                    # no GNSS yet: no crash
+
+
+def test_to_world_inverts_to_screen(screen):
+    route = l_shaped_route()
+    view = rm.RouteMap([(float(x), 0.0) for x in range(0, 110, 2)], LAT0, LON0)
+    ri = RouteInput(route, LAT0, LON0)
+    view.draw(screen, pygame.Rect(0, 0, 300, 300), route_input=ri, ego=ego_at(0.0, 0.0, 90.0))
+    for p in [(0.0, 0.0), (110.0, 109.0), (55.0, 30.0)]:
+        back = view.to_world(*view.to_screen(*p))
+        assert back == pytest.approx(p, abs=1.0)                 # within a pixel
+
+
+def test_mouse_click_reaches_the_click_handler(screen):
+    from types import SimpleNamespace
+    import vehicle_controls_module as vcm
+    clicks = []
+    can_net = SimpleNamespace(cycle_times={})
+    from tests.test_model_arbitration import Control
+    controller = vcm.KeyboardSenderControl(can_net, on_click=lambda pos, button: clicks.append((pos, button)))
+    controller._control = Control()                              # carla is mocked in the tests
+    pygame.event.clear()
+    pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(250, 120), button=1))
+    controller.parse_events(pygame.time.Clock(), can_net)
+    assert clicks == [((250, 120), 1)]
+
+
+def test_chosen_goal_drawn_before_a_route_exists(screen):
+    view = rm.RouteMap([(0.0, 0.0), (200.0, 200.0)], LAT0, LON0)
+    rect = pygame.Rect(0, 0, 300, 300)
+    view.draw(screen, rect, ego=ego_at(10.0, 10.0, 0.0), goal=(150.0, 150.0))
+    sx, sy = view.to_screen(150.0, 150.0)
+    ring = [tuple(screen.get_at((sx + dx, sy)))[:3] for dx in range(-9, 10)]
+    assert rm.GOAL in ring
