@@ -1,22 +1,34 @@
 #!/usr/bin/env python3
 """
-receiver.py — AVTP MPEG-TS Receiver (Live FFplay Display)
-=========================================================
-Recebe pacotes AVTP MPEG-TS da rede e os envia em tempo real
-para o 'ffplay' através de um sub-processo via PIPE (stdin).
+receiver.py — AVTP MPEG-TS Receiver (multi-stream, live FFplay display)
+=======================================================================
+Recebe pacotes AVTP MPEG-TS da rede, separa-os por stream ID (uma câmera por
+stream) e envia um dos streams em tempo real para o 'ffplay' através de um
+sub-processo via PIPE (stdin).
+
+Each AVTP stream (one per camera of the camera rig) gets its own:
+
+* sequence-number / loss tracking (IEEE 1722 numbers sequences per stream);
+* file ``avtp_<camera>.ts`` in the output folder;
+* chunks handed to the optional ``on_ts_data(camera_name, data)`` callback.
+
+Only one stream is shown in ffplay (``video_stream``, default: the first
+camera of the rig). Streams whose ID is not in the rig are still received and
+saved as ``avtp_<stream id in hex>.ts``.
 
 Can be used in two ways:
 
 * As a library: ``AvtpReceiver`` runs the receive loop in a background thread
   so it can live inside another module (e.g. the vehicle controls module).
-  Each chunk of MPEG-TS data is also handed to an optional ``on_ts_data``
-  callback (e.g. a decision engine).
 * As a standalone script (``python avtp_network/receiver.py``).
 
 Options
 -------
     --interface         Network interface to listen on     (default: veth-r)
-    --output-dir        Directory to save the stream as avtp_stream.ts (optional)
+    --output-dir        Directory to save each stream as avtp_<camera>.ts (optional)
+    --camera-rig        Camera rig JSON mapping stream IDs to camera names
+                        (default: data/camera_rigs/hood.json)
+    --video-stream      Camera shown in the ffplay window  (default: first of the rig)
     --timeout           Stop after N seconds of silence    (default: off)
     --no-video-window   Do not open the live ffplay window
 """
@@ -32,10 +44,14 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
-from avtp_network.avtp import AVTP_ETHERTYPE, parse_mpegts_stream_packet
+from avtp_network.avtp import AVTP_ETHERTYPE, parse_mpegts_stream_packet, parse_stream_id
 
 DEFAULT_INTERFACE = "veth-r"
-STREAM_FILENAME = "avtp_stream.ts"
+
+
+def stream_filename(name: str) -> str:
+    """File name of a received stream inside the output folder."""
+    return f"avtp_{name}.ts"
 
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
@@ -43,18 +59,21 @@ STREAM_FILENAME = "avtp_stream.ts"
 def parse_args():
     parser = argparse.ArgumentParser(description="AVTP MPEG-TS Video Receiver with FFplay")
     parser.add_argument("-i", "--interface", default=DEFAULT_INTERFACE, help=f"Network interface to listen on (default: {DEFAULT_INTERFACE})")
-    parser.add_argument("-o", "--output-dir", default=None, help=f"Directory to save the video stream to as {STREAM_FILENAME} (optional)")
+    parser.add_argument("-o", "--output-dir", default=None, help="Directory to save each stream to as avtp_<camera>.ts (optional)")
+    parser.add_argument("--camera-rig", default=None, help="Camera rig JSON mapping stream IDs to camera names (default: data/camera_rigs/hood.json)")
+    parser.add_argument("--video-stream", default=None, help="Camera shown in the ffplay window (default: first camera of the rig)")
     parser.add_argument("-t", "--timeout", type=float, default=None, help="Stop after this many seconds without packets (optional)")
     parser.add_argument("--no-video-window", action="store_true", help="Do not open the live ffplay window")
     return parser.parse_args()
 
 
-# ── Receiver state ────────────────────────────────────────────────────────────
+# ── Per-stream receiver state ─────────────────────────────────────────────────
 
 class ReceiverState:
     """
-    Acumula os blocos MPEG-TS recebidos -> jitter buffer -> envia pro ffplay,
-    pro disco (arquivo .ts) e pro callback ``on_ts_data``.
+    State of ONE AVTP stream: acumula os blocos MPEG-TS recebidos -> jitter
+    buffer -> envia pro ffplay, pro disco (arquivo .ts) e pro callback
+    ``on_ts_data(data)``.
     """
 
     def __init__(
@@ -62,7 +81,11 @@ class ReceiverState:
         output_path: Path | None = None,
         video_window: bool = True,
         on_ts_data: Optional[Callable[[bytes], None]] = None,
+        name: str = "stream",
+        stream_id: int | None = None,
     ):
+        self.name = name
+        self.stream_id = stream_id
         self.packets_received = 0
         self.bytes_received = 0
         self.start_time = time.time()
@@ -77,10 +100,11 @@ class ReceiverState:
         self.is_buffered = False
         self.JITTER_BUFFER_SIZE = 3264
 
+        self.output_path = output_path
         self.out_file = None
         if output_path:
             self.out_file = open(output_path, "wb")
-            print(f"  [i] Cópia em disco sendo salva em: {output_path.resolve()}")
+            print(f"  [i] [{self.name}] Cópia em disco sendo salva em: {output_path.resolve()}")
 
         self.ffplay_proc = None
         if video_window:
@@ -90,7 +114,7 @@ class ReceiverState:
         # Comando ffplay lendo diretamente da entrada padrão (pipe:0)
         ffplay_cmd = [
             "ffplay",
-            "-window_title", "AVTP Live Stream (FFplay)",
+            "-window_title", f"AVTP Live Stream (FFplay) - {self.name}",
             "-probesize", "150000",         # Aumentado para 150KB para ler SPS/PPS sem erro de rate
             "-analyzeduration", "500000",   # 0.5 segundo de análise para garantir sincronismo
             "-fflags", "nobuffer+fastseek", # Minimiza o atraso (buffering) do vídeo ao vivo
@@ -138,7 +162,7 @@ class ReceiverState:
                 lost = (current_seq - expected_seq) & 0xFF
                 self.packets_lost += lost
                 print(
-                    f"  [!] PERDA DETECTADA: Esperado {expected_seq:>3} "
+                    f"  [!] [{self.name}] PERDA DETECTADA: Esperado {expected_seq:>3} "
                     f"| Recebido {current_seq:>3} | Perdidos neste salto: {lost}"
                 )
         self.last_sequence_num = current_seq
@@ -179,11 +203,19 @@ class ReceiverState:
             elapsed = time.time() - self.start_time
             rate_kbps = (self.bytes_received * 8 / 1000) / elapsed if elapsed > 0 else 0
             print(
-                f"  [RX TS] Pacotes: {self.packets_received:>6}"
+                f"  [RX TS {self.name}] Pacotes: {self.packets_received:>6}"
                 f" | Total: {self.bytes_received / 1024:>7.1f} KB"
                 f" | Taxa: {rate_kbps:>6.1f} kbps"
                 f" | Perdas: {self.packets_lost:>4}"
             )
+
+    @property
+    def stats(self) -> dict:
+        return {
+            "packets_received": self.packets_received,
+            "packets_lost": self.packets_lost,
+            "bytes_received": self.bytes_received,
+        }
 
     def close(self):
         """Fecha o arquivo e o ffplay ao encerrar."""
@@ -204,29 +236,33 @@ class ReceiverState:
     def print_summary(self):
         elapsed = time.time() - self.start_time
         avg_rate = (self.bytes_received * 8 / 1000) / elapsed if elapsed > 0 else 0
+        sid = f"0x{self.stream_id:016X}" if self.stream_id is not None else "-"
 
-        print("\n")
-        print("=" * 65)
-        print("  Reception Summary")
-        print("=" * 65)
-        print(f"  Packets received : {self.packets_received}")
-        print(f"  Packets lost     : {self.packets_lost}")
-        print(f"  Bytes received   : {self.bytes_received:,} B")
-        print(f"  Elapsed time     : {elapsed:.2f} s")
-        print(f"  Average Rate     : {avg_rate:.1f} kbps")
-        print("=" * 65)
+        print("-" * 65)
+        print(f"  Stream '{self.name}' ({sid})")
+        print(f"    Packets received : {self.packets_received}")
+        print(f"    Packets lost     : {self.packets_lost}")
+        print(f"    Bytes received   : {self.bytes_received:,} B")
+        print(f"    Average Rate     : {avg_rate:.1f} kbps")
+        if self.output_path:
+            print(f"    Saved to         : {self.output_path}")
 
 
-# ── Receiver (background thread) ──────────────────────────────────────────────
+# ── Receiver (background thread, all streams) ─────────────────────────────────
 
 class AvtpReceiver:
     """
-    Receives the AVTP MPEG-TS stream on ``interface`` in a background thread.
+    Receives the AVTP MPEG-TS streams on ``interface`` in a background thread
+    and demultiplexes them by stream ID.
 
-        rx = AvtpReceiver("veth-r", output_dir=run_dir, on_ts_data=callback)
+        rx = AvtpReceiver("veth-r", output_dir=run_dir, cameras=load_rig(path),
+                          on_ts_data=callback)   # callback(camera_name, data)
         rx.start()      # raises OSError if the raw socket cannot be opened
         ...
-        rx.stop()       # closes socket, .ts file and ffplay; prints the summary
+        rx.stop()       # closes socket, .ts files and ffplay; prints the summary
+
+    ``cameras`` is the list of ``CameraSpec`` from the camera rig (default:
+    the hood rig). ``video_stream`` is the camera shown in ffplay.
     """
 
     POLL_INTERVAL = 0.5  # seconds; how often the loop checks for stop()
@@ -236,33 +272,92 @@ class AvtpReceiver:
         interface: str = DEFAULT_INTERFACE,
         output_dir: str | Path | None = None,
         video_window: bool = True,
-        on_ts_data: Optional[Callable[[bytes], None]] = None,
+        on_ts_data: Optional[Callable[[str, bytes], None]] = None,
         timeout: float | None = None,
+        cameras: list | None = None,
+        video_stream: str | None = None,
     ):
+        if cameras is None:
+            from sensors.camera_rig import load_rig
+            cameras = load_rig(None)
+        self.cameras = list(cameras)
+        self.names = {c.stream_id: c.name for c in self.cameras}
+
+        if video_stream is not None and video_stream not in self.names.values():
+            raise ValueError(
+                f"video stream '{video_stream}' is not in the camera rig "
+                f"({[c.name for c in self.cameras]})"
+            )
+        self.video_stream = video_stream or (self.cameras[0].name if self.cameras else None)
+
         self.interface = interface
         self.output_dir = Path(output_dir) if output_dir else None
         self.video_window = video_window
         self.on_ts_data = on_ts_data
         self.timeout = timeout
 
-        self.state: ReceiverState | None = None
+        self.streams: dict[int, ReceiverState] = {}   # stream_id -> state
+        self.start_time = time.time()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self._lock = threading.Lock()
+
+    # ── Stream handling (also usable without a socket, e.g. in tests) ───────
+
+    def stream_name(self, stream_id: int) -> str:
+        return self.names.get(stream_id, f"{stream_id:016x}")
+
+    def _new_stream(self, stream_id: int) -> ReceiverState:
+        name = self.stream_name(stream_id)
+        if stream_id not in self.names:
+            print(f"  [!] Stream 0x{stream_id:016X} is not in the camera rig; saving it as '{name}'")
+        output_path = self.output_dir / stream_filename(name) if self.output_dir else None
+        callback = None
+        if self.on_ts_data is not None:
+            callback = lambda data, _name=name: self.on_ts_data(_name, data)
+        return ReceiverState(
+            output_path=output_path,
+            video_window=self.video_window and name == self.video_stream,
+            on_ts_data=callback,
+            name=name,
+            stream_id=stream_id,
+        )
+
+    def handle_packet(self, raw_pkt: bytes):
+        """Dispatch one raw Ethernet frame to the state of its stream."""
+        stream_id = parse_stream_id(raw_pkt)
+        if stream_id is None:
+            return
+        state = self.streams.get(stream_id)
+        if state is None:
+            if parse_mpegts_stream_packet(raw_pkt) is None:
+                return  # do not open files/windows for invalid packets
+            state = self._new_stream(stream_id)
+            with self._lock:
+                self.streams[stream_id] = state
+        state.handle_packet(raw_pkt)
+
+    # ── Introspection ────────────────────────────────────────────────────────
 
     @property
     def stats(self) -> dict:
-        st = self.state
-        if st is None:
-            return {"packets_received": 0, "packets_lost": 0, "bytes_received": 0}
+        """Totals plus per-stream stats keyed by camera name (rig order first)."""
+        with self._lock:
+            states = list(self.streams.values())
+        order = {c.name: i for i, c in enumerate(self.cameras)}
+        states.sort(key=lambda s: order.get(s.name, len(order)))
         return {
-            "packets_received": st.packets_received,
-            "packets_lost": st.packets_lost,
-            "bytes_received": st.bytes_received,
+            "packets_received": sum(s.packets_received for s in states),
+            "packets_lost": sum(s.packets_lost for s in states),
+            "bytes_received": sum(s.bytes_received for s in states),
+            "streams": {s.name: s.stats for s in states},
         }
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    # ── Lifecycle ────────────────────────────────────────────────────────────
 
     def start(self):
         # Criar Socket RAW nativo do Linux focado no EtherType AVTP (0x22F0)
@@ -277,21 +372,15 @@ class AvtpReceiver:
             raise
         self._sock = sock
 
-        output_path = None
         if self.output_dir:
             self.output_dir.mkdir(parents=True, exist_ok=True)
-            output_path = self.output_dir / STREAM_FILENAME
 
-        self.state = ReceiverState(
-            output_path=output_path,
-            video_window=self.video_window,
-            on_ts_data=self.on_ts_data,
-        )
-
+        self.start_time = time.time()
         self._stop_event.clear()
         self._thread = threading.Thread(target=self._loop, name="avtp-receiver", daemon=True)
         self._thread.start()
-        print(f"  [i] Listening for AVTP MPEG-TS stream on '{self.interface}'...")
+        cams = ", ".join(f"{c.name}=0x{c.stream_id:016X}" for c in self.cameras)
+        print(f"  [i] Listening for AVTP MPEG-TS streams on '{self.interface}' ({cams})...")
 
     def _loop(self):
         last_packet = time.time()
@@ -306,12 +395,31 @@ class AvtpReceiver:
             except OSError:
                 break  # socket closed
             last_packet = time.time()
-            self.state.handle_packet(raw_pkt)
+            self.handle_packet(raw_pkt)
 
     def wait(self):
         """Block until the receive loop ends (timeout) or Ctrl-C."""
         while self.is_running():
             self._thread.join(timeout=0.5)
+
+    def close_streams(self):
+        for state in self.streams.values():
+            state.close()
+
+    def print_summary(self):
+        totals = self.stats
+        print("\n")
+        print("=" * 65)
+        print("  Reception Summary")
+        print("=" * 65)
+        print(f"  Streams          : {len(self.streams)}")
+        print(f"  Packets received : {totals['packets_received']}")
+        print(f"  Packets lost     : {totals['packets_lost']}")
+        print(f"  Bytes received   : {totals['bytes_received']:,} B")
+        print(f"  Elapsed time     : {time.time() - self.start_time:.2f} s")
+        for state in self.streams.values():
+            state.print_summary()
+        print("=" * 65)
 
     def stop(self):
         if self._thread is None:
@@ -322,32 +430,40 @@ class AvtpReceiver:
         if self._sock:
             self._sock.close()
             self._sock = None
-        if self.state:
-            self.state.close()
-            self.state.print_summary()
+        self.close_streams()
+        self.print_summary()
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def run(args):
+    from sensors.camera_rig import load_rig
+
+    cameras = load_rig(args.camera_rig)
     print("=" * 65)
-    print("  AVTP Video Receiver (MPEG-TS Stream)")
+    print("  AVTP Video Receiver (MPEG-TS Streams)")
     print("=" * 65)
     print(f"  Interface : {args.interface}")
+    print(f"  Cameras   : {', '.join(c.name for c in cameras)}")
     print(f"  Output dir: {args.output_dir or '(none)'}")
     print(f"  Timeout   : {args.timeout or 'none'}")
-    print(f"  Video     : {'off' if args.no_video_window else 'ffplay'}")
+    print(f"  Video     : {'off' if args.no_video_window else 'ffplay (' + (args.video_stream or cameras[0].name) + ')'}")
     print("=" * 65)
     print()
 
-    receiver = AvtpReceiver(
-        interface=args.interface,
-        output_dir=args.output_dir,
-        video_window=not args.no_video_window,
-        timeout=args.timeout,
-    )
     try:
+        receiver = AvtpReceiver(
+            interface=args.interface,
+            output_dir=args.output_dir,
+            video_window=not args.no_video_window,
+            timeout=args.timeout,
+            cameras=cameras,
+            video_stream=args.video_stream,
+        )
         receiver.start()
+    except ValueError as e:
+        print(f"  [!] {e}")
+        sys.exit(1)
     except OSError as e:
         print(f"  [!] Erro ao abrir socket RAW na interface '{args.interface}': {e}")
         sys.exit(1)
@@ -373,4 +489,4 @@ if __name__ == "__main__":
 # Atua no nível da placa de rede / sistema operacional. Ele evita que o Kernel do Linux descarte pacotes chegados na interface caso a aplicação Python demore alguns milissegundos para processar o loop.
 
 ## Jitter Buffer de 3264B
-# Atua na lógica do código antes de entregar a mídia ao ffplay. Ele garante que o decodificador de vídeo não sofra com underrun.
+# Atua no nível da lógica do código antes de entregar a mídia ao ffplay. Ele garante que o decodificador de vídeo não sofra com underrun.

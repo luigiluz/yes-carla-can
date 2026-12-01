@@ -25,6 +25,7 @@ Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
 | Check | Verifies |
 |---|---|
 | `check_camera_rig.py` | Camera poses, resolution, fov and frame rate match the rig; every stream ID arrives on `veth-r` with no sequence gaps and no lost packets |
+| `check_receiver.py` | `AvtpReceiver` splits the streams: no loss, one `avtp_<camera>.ts` per camera that `ffprobe` decodes at the rig's resolution with every frame, and the decision engine gets each camera's data |
 
 Notes:
 

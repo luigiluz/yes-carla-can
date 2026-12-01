@@ -62,7 +62,7 @@ with `xhost +local:root` and start again.
  │ CARLA_client_module.py         │      │   Linux bridge br0   │      │ vehicle_controls_module.py          │
  │  sensors/camera.py             │      │   (no IP, no STP)    │      │  AvtpReceiver (thread)              │
  │   CARLA RGB camera 960x400     │      │                      │      │   ├─► ffplay (live window)          │
- │   → H.264 / MPEG-TS (PyAV)     │      │  ┌──────────┐        │      │   ├─► avtp_stream.ts (run folder)   │
+ │   → H.264 / MPEG-TS (PyAV)     │      │  ┌──────────┐        │      │   ├─► avtp_<camera>.ts (run folder) │
  │   → AVTP packets (raw socket)  │      │  │veth-s-sw │        │      │   └─► DecisionEngine.on_ts_data()   │
  │                                │      │  └────┬─────┘        │      │  DecisionEngine.apply(control)      │
  │          veth-s ───────────────┼──────┼──────►│ br0          │      │   → CAN frames on vcan0             │
@@ -104,13 +104,20 @@ How the network is built:
 
 `AvtpReceiver` opens a raw socket bound to EtherType `0x22F0` on `veth-r`
 (16 MB kernel receive buffer) and runs the receive loop in a background thread.
-For every packet `ReceiverState.handle_packet()`:
+Every camera of the camera rig is a separate AVTP stream with its own stream
+ID. `AvtpReceiver.handle_packet()` reads the stream ID (`avtp.parse_stream_id()`,
+bytes 18–25) and hands the packet to that stream's `ReceiverState`, which:
 
 1. extracts the TS packets with `avtp.parse_mpegts_stream_packet()`;
-2. checks the AVTP `sequence_num` and counts lost packets;
-3. writes the TS data to `avtp_stream.ts`;
-4. passes it to the `on_ts_data` callback (the decision engine);
+2. checks the stream's AVTP `sequence_num` and counts lost packets (sequence
+   numbers are per stream);
+3. writes the TS data to `avtp_<camera>.ts`;
+4. passes it to the `on_ts_data(camera, data)` callback (the decision engine);
 5. feeds ffplay through a pipe, after an initial 3264-byte de-jitter buffer.
+   Only one stream is shown: `--video-stream`, default the first camera.
+
+Streams whose ID is not in the rig are still received and saved as
+`avtp_<stream id in hex>.ts`.
 
 `stop()` closes the socket, the file and ffplay, and prints a reception
 summary. The vehicle controls module calls it on ESC, Ctrl-C and SIGTERM
@@ -185,10 +192,13 @@ You normally do not call it directly: `1_up_environment.sh --avtp` and
 
 | Module | Option | Description |
 |---|---|---|
-| `CARLA_client_module.py` | `--avtp` | Create the camera sensor and stream it on `veth-s` |
+| `CARLA_client_module.py` | `--avtp` | Create the rig's cameras and stream them on `veth-s` |
+| | `--camera-rig` | Camera rig JSON (default `data/camera_rigs/hood.json`) |
 | `vehicle_controls_module.py` | `--avtp` | Start the receiver and the decision engine |
 | | `--avtp-interface` | Interface to listen on (default `veth-r`) |
-| | `--log-dir` | Folder for `avtp_stream.ts` (`1_up` passes the run folder) |
+| | `--log-dir` | Folder for `avtp_<camera>.ts` (`1_up` passes the run folder) |
+| | `--camera-rig` | Same rig as the client, to name the streams |
+| | `--video-stream` | Camera shown in ffplay (default: the first of the rig) |
 | | `--no-video-window` | Do not open ffplay (the `.ts` is still saved) |
 
 ---
@@ -204,17 +214,18 @@ stay together:
 | `can.log` | `candump` on `vcan0` | always |
 | `avtp.pcap` | `tcpdump` on `br0` (switch namespace) | `--avtp` |
 | `tcpdump.log` | `tcpdump` messages | `--avtp` |
-| `avtp_stream.ts` | receiver in the vehicle controls module | `--avtp` |
+| `avtp_<camera>.ts` | receiver in the vehicle controls module, one per camera | `--avtp` |
 
 The folder of the latest run is stored in `traffic_logs/.current_run` and is
 printed by both `1_up_environment.sh` and `2_down_environment.sh`. Files
-written by root processes (`avtp.pcap`, `avtp_stream.ts`) are owned by root but
+written by root processes (`avtp.pcap`, `avtp_<camera>.ts`) are owned by root but
 readable by everyone.
 
 Play back the received video:
 
 ```bash
-ffplay traffic_logs/run_<timestamp>/avtp_stream.ts
+ffplay traffic_logs/run_<timestamp>/avtp_hood.ts     # default rig
+ffplay traffic_logs/run_<timestamp>/avtp_left.ts     # TCP rig: front, left, right
 ```
 
 ---
@@ -227,13 +238,16 @@ another interface, as both would save to the same file):
 
 ```bash
 sudo -E DISPLAY=$DISPLAY PYTHONPATH=. "$CONDA_PREFIX/bin/python" \
-    avtp_network/receiver.py -i veth-r -o traffic_logs/run_<timestamp>
+    avtp_network/receiver.py -i veth-r -o traffic_logs/run_<timestamp> \
+    --camera-rig data/camera_rigs/tcp.json --video-stream left
 ```
 
 | Option | Default | Description |
 |---|---|---|
 | `--interface` / `-i` | `veth-r` | Network interface to listen on |
-| `--output-dir` / `-o` | *(none)* | Save the stream as `<dir>/avtp_stream.ts` |
+| `--output-dir` / `-o` | *(none)* | Save each stream as `<dir>/avtp_<camera>.ts` |
+| `--camera-rig` | `data/camera_rigs/hood.json` | Camera rig mapping stream IDs to camera names |
+| `--video-stream` | first camera | Camera shown in ffplay |
 | `--timeout` / `-t` | *(none)* | Stop after N seconds without packets |
 | `--no-video-window` | off | Do not open ffplay |
 

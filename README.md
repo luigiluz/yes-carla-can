@@ -382,7 +382,7 @@ Every run writes its logs to one folder, `traffic_logs/run_<YYYYmmdd_HHMMSS>/`, 
 | `can.log` | `candump` log of `vcan0` | always |
 | `avtp.pcap` | AVTP frames captured on the virtual switch | `--avtp` |
 | `tcpdump.log` | tcpdump messages | `--avtp` |
-| `avtp_stream.ts` | received camera video (play with `ffplay`) | `--avtp` |
+| `avtp_<camera>.ts` | received video of each camera of the rig (play with `ffplay`) | `--avtp` |
 
 The path is printed by `1_up_environment.sh` and `2_down_environment.sh`, and the latest one is stored in `traffic_logs/.current_run`.
 

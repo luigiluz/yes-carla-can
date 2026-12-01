@@ -220,15 +220,19 @@ class KeyboardSenderControl(object):
         return (key == K_ESCAPE) or (key == K_q and pygame.key.get_mods() & KMOD_CTRL)
 
 
-def start_avtp_receiver(interface, log_dir, video_window, decision_engine):
+def start_avtp_receiver(interface, log_dir, video_window, decision_engine,
+                        camera_rig=None, video_stream=None):
     """Start the AVTP receiver feeding the decision engine; None if it fails."""
     from avtp_network.receiver import AvtpReceiver
+    from sensors.camera_rig import load_rig
 
     receiver = AvtpReceiver(
         interface=interface,
         output_dir=log_dir,
         video_window=video_window,
         on_ts_data=decision_engine.on_ts_data,
+        cameras=load_rig(camera_rig),
+        video_stream=video_stream,
     )
     try:
         receiver.start()
@@ -242,7 +246,7 @@ def start_avtp_receiver(interface, log_dir, video_window, decision_engine):
 
 def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                          avtp=False, avtp_interface="veth-r", log_dir=None,
-                         video_window=True):
+                         video_window=True, camera_rig=None, video_stream=None):
     print("Starting keyboard parser loop")
     pygame.init()
     pygame.font.init()
@@ -395,7 +399,8 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
     receiver = None
     if avtp:
         decision_engine = DecisionEngine()
-        receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine)
+        receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine,
+                                       camera_rig=camera_rig, video_stream=video_stream)
 
     controller = KeyboardSenderControl(can_net, decision_engine=decision_engine)
     scheduled = [f"{name}({int(iv[0] * 1000)}ms)" for name, iv in sorted(controller._msg_timers.items())]
@@ -444,9 +449,12 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
 
 def draw_avtp_status(screen, font, stats, running, area):
     """Draw the AVTP receiver status inside ``area`` (top-left, left of the note box)."""
+    streams = stats.get("streams", {})
     lines = [
-        f"AVTP rx: {stats['packets_received']} pkts" + ("" if running else " (stopped)"),
-        f"{stats['bytes_received'] / 1024:.0f} KB | loss {stats['packets_lost']}",
+        f"AVTP rx: {stats['packets_received']} pkts, {stats['bytes_received'] / 1024:.0f} KB"
+        + ("" if running else " (stopped)"),
+        "loss " + (" | ".join(f"{name} {s['packets_lost']}" for name, s in streams.items())
+                   if streams else str(stats["packets_lost"])),
     ]
     screen.fill((0, 0, 0), area)
     y = area.top + 4
@@ -513,7 +521,17 @@ def main():
     parser.add_argument(
         "--log-dir",
         default=None,
-        help="Folder to save the received stream as avtp_stream.ts (e.g. the run folder)",
+        help="Folder to save each received stream as avtp_<camera>.ts (e.g. the run folder)",
+    )
+    parser.add_argument(
+        "--camera-rig",
+        default=None,
+        help="Camera rig JSON mapping AVTP stream IDs to cameras (default: data/camera_rigs/hood.json)",
+    )
+    parser.add_argument(
+        "--video-stream",
+        default=None,
+        help="Camera shown in the ffplay window (default: first camera of the rig)",
     )
     parser.add_argument(
         "--no-video-window",
@@ -535,6 +553,8 @@ def main():
             avtp_interface=args.avtp_interface,
             log_dir=args.log_dir,
             video_window=not args.no_video_window,
+            camera_rig=args.camera_rig,
+            video_stream=args.video_stream,
         )
     except (KeyboardInterrupt, SystemExit):
         print("\nCancelled by user. Bye!")

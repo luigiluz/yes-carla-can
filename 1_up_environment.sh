@@ -8,12 +8,13 @@ VCAN_INTERFACE="${VCAN_INTERFACE:-vcan0}"
 MAP="${MAP:-}"
 AVTP="${AVTP:-0}"
 CAMERA_RIG="${CAMERA_RIG:-}"
+VIDEO_STREAM="${VIDEO_STREAM:-}"
 AVTP_DIR="${SCRIPT_DIR}/avtp_network"
 LOGS_DIR="${SCRIPT_DIR}/traffic_logs"
 
 usage() {
     cat <<EOF
-Usage: $0 [-h|--help] [--dbc <path>] [--vcan <name>] [--map <name>] [--avtp] [--camera-rig <file>]
+Usage: $0 [-h|--help] [--dbc <path>] [--vcan <name>] [--map <name>] [--avtp] [--camera-rig <file>] [--video-stream <camera>]
 
 Start the "Yes, CARLA CAN" simulation environment.
 
@@ -31,6 +32,7 @@ What this script does:
 Every run writes its logs to traffic_logs/run_<YYYYmmdd_HHMMSS>/:
   can.log        candump of the main CAN bus (always)
   avtp.pcap      AVTP frames captured on the virtual switch (--avtp only)
+  avtp_<camera>.ts  received video of each camera of the rig (--avtp only)
   tcpdump.log    tcpdump messages (--avtp only)
 
 Options:
@@ -46,6 +48,9 @@ Options:
                   Camera rig JSON streamed over AVTP, one stream per camera
                   (default: data/camera_rigs/hood.json). Requires --avtp.
                   e.g. data/camera_rigs/tcp.json for TCP's 3 front cameras.
+  --video-stream <camera>
+                  Camera shown in the live ffplay window (default: the first
+                  camera of the rig). Requires --avtp.
 
 Environment variables:
   CARLA_FOLDER_NAME     Directory where CARLA is installed (default: carla-0-9-15)
@@ -55,6 +60,7 @@ Environment variables:
   MAP                   CARLA map name, overridden by --map if provided
   AVTP                  Set to 1 to enable the AVTP camera stream (same as --avtp)
   CAMERA_RIG            Camera rig file, overridden by --camera-rig if provided
+  VIDEO_STREAM          Camera shown in ffplay, overridden by --video-stream if provided
   VK_ICD_FILENAMES      Force a specific Vulkan ICD file (skips auto-detection)
 EOF
 }
@@ -68,10 +74,14 @@ while [[ $# -gt 0 ]]; do
         --map) MAP="$2"; shift 2 ;;
         --avtp) AVTP=1; shift ;;
         --camera-rig) CAMERA_RIG="$2"; shift 2 ;;
+        --video-stream) VIDEO_STREAM="$2"; shift 2 ;;
         *) echo "Unknown argument: $1"; usage; exit 1 ;;
     esac
 done
 
+if [[ -n "${VIDEO_STREAM}" && "${AVTP}" -ne 1 ]]; then
+    echo "Error: --video-stream requires --avtp"; exit 1
+fi
 if [[ -n "${CAMERA_RIG}" ]]; then
     if [[ "${AVTP}" -ne 1 ]]; then
         echo "Error: --camera-rig requires --avtp"; exit 1
@@ -198,7 +208,13 @@ sudo -E "${PYTHON_EXEC}" "${SCRIPT_DIR}/CARLA_client_module.py" "${CLIENT_ARGS[@
 VC_ARGS=(--dbc "${DBC_PATH}" --vcan "${VCAN_INTERFACE}")
 if [[ "${AVTP}" -eq 1 ]]; then
     VC_ARGS+=(--avtp --avtp-interface veth-r --log-dir "${RUN_DIR}")
-    echo "AVTP receiver runs inside the vehicle controls module (stream saved to ${RUN_DIR}/avtp_stream.ts)."
+    if [[ -n "${CAMERA_RIG}" ]]; then
+        VC_ARGS+=(--camera-rig "${CAMERA_RIG}")
+    fi
+    if [[ -n "${VIDEO_STREAM}" ]]; then
+        VC_ARGS+=(--video-stream "${VIDEO_STREAM}")
+    fi
+    echo "AVTP receiver runs inside the vehicle controls module (one file per camera: ${RUN_DIR}/avtp_<camera>.ts)."
     echo "If the ffplay window does not open, allow root X access with: xhost +local:root"
 fi
 
