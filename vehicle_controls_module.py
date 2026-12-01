@@ -1,13 +1,16 @@
+import functools
 import signal
 import sys
 import time
 import tkinter as tk
 
+import can
 import carla
 
 import can_network
 from can_network import VCAN_CHANNEL
-from can_network.dbc import MESSAGE_SENDERS
+from can_network.dbc import ACTUATION_SENDERS, MESSAGE_SENDERS
+from autonomy.inputs.can_state import CanStateListener
 from decision_engine import DecisionEngine
 
 try:
@@ -63,7 +66,7 @@ class KeyboardSenderControl(object):
         self._msg_timers = {
             name: [interval, now]
             for name, interval in can_net.cycle_times.items()
-            if name in MESSAGE_SENDERS
+            if name in ACTUATION_SENDERS   # sensor messages come from the CARLA client
         }
 
     # ------------------------------------------------------------------
@@ -220,6 +223,17 @@ class KeyboardSenderControl(object):
         return (key == K_ESCAPE) or (key == K_q and pygame.key.get_mods() & KMOD_CTRL)
 
 
+def screen_size(default=(1920, 1080)):
+    """Screen size via tkinter, or ``default`` when there is no display (headless runs)."""
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        return default
+    size = (root.winfo_screenwidth(), root.winfo_screenheight())
+    root.destroy()
+    return size
+
+
 def start_avtp_receiver(interface, log_dir, video_window, decision_engine,
                         cameras, video_stream=None):
     """Start the AVTP receiver feeding the decision engine; None if it fails."""
@@ -250,10 +264,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
     pygame.init()
     pygame.font.init()
 
-    root = tk.Tk()
-    width = root.winfo_screenwidth()
-    height = root.winfo_screenheight()
-    root.destroy()
+    width, height = screen_size()
     print(f"width: {width}, height: {height}")
     WIDTH = int(width * 0.45)
     HEIGHT = int(height * 0.33)
@@ -394,6 +405,13 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
     pygame.display.flip()
 
     can_net = can_network.CAN_Network(dbc_path=dbc_path, channel=vcan_channel)
+
+    # Ego state (GNSS, compass, speed, IMU) sent on CAN by the CARLA client
+    ego_listener = None
+    try:
+        ego_listener = CanStateListener(dbc_path, channel=vcan_channel or VCAN_CHANNEL).start()
+    except (OSError, can.CanError) as exc:
+        print(f"[CAN state] Could not listen on CAN: {exc}")
     decision_engine = None
     receiver = None
     if avtp:
@@ -412,7 +430,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
     clock = pygame.time.Clock()
     running = True
 
-    status_font = pygame.font.SysFont(None, max(14, int(HEIGHT * 0.05)))
+    status_font_px = max(14, int(HEIGHT * 0.05))
     # Free space left of the centred note box, above the keys
     status_area = pygame.Rect(0, 0, int(top_rect_x) - 4, int(HEIGHT * top_bar_frac) - 2)
     try:
@@ -436,9 +454,11 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                 label_rect = label_surf.get_rect(center=(x + w / 2, y + h / 2))
                 screen.blit(label_surf, label_rect)
 
+            status = [ego_status_line(ego_listener.snapshot() if ego_listener else None)]
             if receiver is not None:
-                draw_avtp_status(screen, status_font, receiver.stats, receiver.is_running(),
-                                 status_area, decision_engine.stats)
+                status += avtp_status_lines(receiver.stats, receiver.is_running(),
+                                            decision_engine.stats)
+            draw_status(screen, status, status_area, status_font_px)
 
             pygame.display.flip()
 
@@ -448,13 +468,26 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
             receiver.stop()
         if decision_engine is not None:
             decision_engine.stop()
+        if ego_listener is not None:
+            ego_listener.stop()
 
     pygame.quit()
     sys.exit(0)
 
 
-def draw_avtp_status(screen, font, stats, running, area, engine_stats=None):
-    """Draw the AVTP receiver status inside ``area`` (top-left, left of the note box)."""
+def ego_status_line(ego):
+    """One-line summary of the ego state received over CAN."""
+    if ego is None:
+        return "ego: (no CAN state)"
+    parts = []
+    parts.append(f"{ego.speed * 3.6:.1f} km/h" if ego.speed is not None else "speed -")
+    parts.append(f"hdg {ego.compass:.0f}\u00b0" if ego.compass is not None else "hdg -")
+    parts.append(f"gps {ego.lat:.5f},{ego.lon:.5f}" if ego.lat is not None else "gps -")
+    return "ego " + " | ".join(parts)
+
+
+def avtp_status_lines(stats, running, engine_stats=None):
+    """Status lines of the AVTP receiver and the video decoders."""
     streams = stats.get("streams", {})
     lines = [
         f"AVTP rx: {stats['packets_received']} pkts, {stats['bytes_received'] / 1024:.0f} KB"
@@ -465,6 +498,18 @@ def draw_avtp_status(screen, font, stats, running, area, engine_stats=None):
     if engine_stats and engine_stats.get("cameras"):
         lines.append("decoded fps " + " | ".join(
             f"{name} {cam.get('fps', 0):.0f}" for name, cam in engine_stats["cameras"].items()))
+    return lines
+
+
+@functools.lru_cache(maxsize=8)
+def _status_font(size):
+    return pygame.font.SysFont(None, size)
+
+
+def draw_status(screen, lines, area, max_font_px):
+    """Draw ``lines`` inside ``area`` (top-left, left of the note box), shrinking the font to fit."""
+    size = max(10, min(max_font_px, int((area.height - 4) / (len(lines) * 1.1))))
+    font = _status_font(size)
     screen.fill((0, 0, 0), area)
     y = area.top + 4
     for line in lines:

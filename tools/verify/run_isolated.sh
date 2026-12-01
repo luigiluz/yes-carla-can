@@ -10,6 +10,7 @@
 #
 #   * the AVTP topology is recreated in the namespace:
 #       veth-s <-> veth-s-sw --- br0 --- veth-r-sw <-> veth-r
+#     plus a virtual CAN bus vcan0
 #   * a private CARLA server is started (headless) on port 2000 of the
 #     namespace, so it never clashes with a CARLA started by 1_up_environment.sh
 #   * the check script is run with --out <dir> --port 2000
@@ -91,7 +92,17 @@ for side in s r; do
     ip link set "veth-${side}-sw" up
     ip link set "veth-${side}" up
 done
-echo "[verify] namespace ready: veth-s -- br0 -- veth-r"
+# Virtual CAN bus (needs the vcan kernel module, which the host normally has).
+if ip link add dev vcan0 type vcan 2>/dev/null && ip link set vcan0 up; then
+    VCAN_NOTE=", vcan0"
+else
+    VCAN_NOTE=" (no vcan0: vcan kernel module not loaded)"
+fi
+echo "[verify] namespace ready: veth-s -- br0 -- veth-r${VCAN_NOTE}"
+
+# Python checks and any client module they start run headless.
+export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+unset DISPLAY WAYLAND_DISPLAY
 
 if [[ -z "${VK_ICD_FILENAMES:-}" ]]; then
     for icd in /usr/share/vulkan/icd.d/nvidia_icd.json /etc/vulkan/icd.d/nvidia_icd.json; do

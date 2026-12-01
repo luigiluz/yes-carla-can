@@ -173,6 +173,16 @@ class CAN_Network(object):
         except Exception:
             pass
 
+    def send_speed_msg(self, speed=0.0):
+        """Vehicle speed in m/s (clamped to the DBC range 0..655.35)."""
+        try:
+            msg = self._build_sensor_msg("SPEED", {
+                "SPEED_signal": min(max(float(speed), 0.0), 655.35),
+            })
+            self.bus.send(msg)
+        except Exception:
+            pass
+
     def send_radar_target_msg(self, velocity, azimuth, altitude, depth):
         self.bus.send(self._build_sensor_msg("RADAR_TARGET", {
             "RADAR_VEL_signal":   velocity,

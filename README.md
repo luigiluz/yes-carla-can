@@ -80,11 +80,14 @@ yes-carla-can/
 │   ├── collision.py              #   Collision sensor
 │   ├── gnss.py                   #   GNSS (GPS) sensor
 │   ├── imu.py                    #   IMU sensor
+│   ├── camera_rig.py             #   Camera rig loader (data/camera_rigs/*.json)
 │   ├── lane_invasion.py          #   Lane invasion sensor
-│   └── radar.py                  #   Radar sensor
+│   ├── radar.py                  #   Radar sensor
+│   └── speed.py                  #   Vehicle speed sent as the SPEED CAN message
 │
 ├── data/                         # Network data and analysis
 │   ├── carla.dbc                 #   DBC file defining the virtual CAN network schema
+│   ├── camera_rigs/              #   Cameras streamed over AVTP (hood.json default, tcp.json)
 │   ├── can_bus_data_analyzer.py  #   Traffic analysis script
 │   └── candump_csv_parser.py     #   Parser for candump log files
 │
@@ -94,7 +97,15 @@ yes-carla-can/
 │   ├── test_dbc.py               #   Tests for DBC loading and validation rules
 │   ├── test_network_encoding.py  #   Tests for CARLA↔CAN value encoding/decoding
 │   ├── test_avtp_receiver.py     #   Tests for AVTP packet reception and loss detection
-│   └── test_decision_engine.py   #   Tests for the decision engine stub
+│   ├── test_decision_engine.py   #   Tests for the decision engine
+│   ├── test_camera_rig.py        #   Tests for camera rig loading
+│   ├── test_video_decoding.py    #   End-to-end encode → AVTP → decode tests
+│   └── test_can_state.py         #   Tests for the ego state read from CAN
+│
+├── autonomy/                     # Decision engine inputs
+│   └── inputs/                   #   video.py (decode AVTP video), can_state.py (ego state from CAN)
+│
+├── tools/verify/                 # Automated CARLA-in-the-loop checks, no sudo (see its README)
 │
 ├── traffic_logs/                 # Per-run logs (run_<timestamp>/: can.log, AVTP capture and stream), git-ignored
 │
@@ -371,7 +382,15 @@ The AVTP camera network is **off by default**. To enable it:
 ./1_up_environment.sh --avtp
 ```
 
-This streams the hood camera over AVTP (IEEE 1722) on a virtual Ethernet network. The vehicle controls module receives it, shows it in an **ffplay** window and feeds it to the decision engine; its window also shows `AVTP rx` packet/loss counters. If the ffplay window does not appear, run `xhost +local:root` and start again. All details are in [`avtp_network/README.md`](avtp_network/README.md).
+This streams the hood camera over AVTP (IEEE 1722) on a virtual Ethernet network. The vehicle controls module receives it, shows it in an **ffplay** window and feeds it to the decision engine, which decodes it into frames; its window also shows packet/loss counters and decoded frames per second.
+
+Several cameras can be streamed at once, one AVTP stream each, with a camera rig file. For example, the three front cameras used by the TCP driving model:
+
+```bash
+./1_up_environment.sh --avtp --camera-rig data/camera_rigs/tcp.json --video-stream left
+```
+
+`--video-stream` picks the camera shown in ffplay (default: the first of the rig). If the ffplay window does not appear, run `xhost +local:root` and start again. All details are in [`avtp_network/README.md`](avtp_network/README.md).
 
 ### Run logs
 
@@ -620,6 +639,17 @@ The platform currently supports a fixed set of messages. The DBC file must defin
 | `GEAR` | `GEAR_signal` | ✅ Yes | 200 ms | Current gear value |
 | `DOORS` | `DOORS_signal` | ❌ Optional | event-driven | Door open/close toggle |
 | `GENERAL_LIGHTS` | `GENERAL_LIGHTS_signal` | ❌ Optional | event-driven | Light state bitmask (0–255) |
+
+Sensor messages are sent by the CARLA client module from the vehicle's sensors (never by the vehicle controls module). They are optional, and the vehicle controls module reads `GNSS`, `IMU_*` and `SPEED` back as the ego state of the decision engine:
+
+| Message name | Signals | Sent | Description |
+|---|---|---|---|
+| `GNSS` | `GNSS_LAT_signal`, `GNSS_LON_signal` | every simulation tick | Latitude / longitude (1e-7 deg) |
+| `IMU_ACCEL` | `IMU_ACCEL_X/Y/Z_signal` | every simulation tick | Acceleration (m/s²) |
+| `IMU_GYRO` | `IMU_GYRO_X/Y/Z_signal` | every simulation tick | Angular velocity (deg/s) |
+| `IMU_COMPASS` | `IMU_COMPASS_signal` | every simulation tick | Heading (deg, 0 = north) |
+| `SPEED` | `SPEED_signal` | DBC period (default 50 ms) | Vehicle speed (m/s, 0.01 resolution) |
+| `COLLISION`, `LANE_INVASION`, `RADAR_TARGET` | see `data/carla.dbc` | on event | Collision intensity, lane marking type, radar detections |
 
 > Messages marked as **Required** must be present in any custom DBC file or the platform will refuse to start.
 > Messages with **event-driven** period are sent only when the value changes, not periodically.

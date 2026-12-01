@@ -42,10 +42,12 @@ def game_loop(args):
     pygame.init()
     pygame.font.init()
 
-    root = tk.Tk()
-    width = root.winfo_screenwidth()
-    height = root.winfo_screenheight()
-    root.destroy()
+    try:
+        root = tk.Tk()
+        width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.destroy()
+    except tk.TclError:          # no display (headless runs with SDL_VIDEODRIVER=dummy)
+        width, height = 1920, 1080
     print(f"width: {width}, height: {height}")
 
     world = None
@@ -104,11 +106,20 @@ def game_loop(args):
         else:
             sim_world.wait_for_tick()
 
+        loop_hz = 60
+        delta = sim_world.get_settings().fixed_delta_seconds
+        if args.sync and delta:
+            loop_hz = round(1.0 / delta)
+            print(f"Synchronous mode: {delta} s per tick, client loop paced at {loop_hz} Hz (real time)")
+
         clock = pygame.time.Clock()
         while True:
             if args.sync:
                 sim_world.tick()
-            clock.tick_busy_loop(60)
+            # In synchronous mode each loop advances the simulation by one fixed
+            # step, so pace the loop at 1/fixed_delta (20 Hz) to keep simulated
+            # time equal to wall-clock time (CAN timers and AVTP rely on it).
+            clock.tick_busy_loop(loop_hz)
             if controller.parse_events(client, world, clock, args.sync, can_bus):
                 return
             world.tick(clock)

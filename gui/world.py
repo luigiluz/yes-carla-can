@@ -27,6 +27,7 @@ class World(object):
         self.lane_invasion_sensor = None
         self.gnss_sensor = None
         self.imu_sensor = None
+        self.speed_sensor = None
         self.radar_sensor = None
         self.camera_manager = None
         self.camera_sensors = []      # one RGBCameraSensor per rig camera (AVTP)
@@ -111,6 +112,7 @@ class World(object):
         self.lane_invasion_sensor = LaneInvasionSensor(self.player, self.hud, self.can_net)
         self.gnss_sensor = GnssSensor(self.player, self.can_net)
         self.imu_sensor = IMUSensor(self.player, self.can_net)
+        self.speed_sensor = SpeedSensor(self.player, self.can_net)
         self.camera_manager = CameraManager(self.player, self.hud, self._gamma)
         self.camera_manager.transform_index = cam_pos_index
         self.camera_manager.set_sensor(cam_index, notify=False)
@@ -165,6 +167,8 @@ class World(object):
 
     def tick(self, clock):
         self.hud.tick(self, clock)
+        if self.speed_sensor is not None:
+            self.speed_sensor.tick()
 
     def render(self, display):
         self.camera_manager.render(display)

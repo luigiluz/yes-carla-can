@@ -13,7 +13,7 @@ tools/verify/run_isolated.sh tools/verify/check_camera_rig.py --rig data/camera_
 Inside the namespace the script:
 
 1. creates the AVTP topology `veth-s ↔ veth-s-sw ─ br0 ─ veth-r-sw ↔ veth-r`
-   (raw AF_PACKET sockets work there without sudo);
+   (raw AF_PACKET sockets work there without sudo) and a `vcan0` CAN bus;
 2. starts CARLA headless on port 2000, in a nested user namespace mapped back
    to your user (CARLA refuses to run as uid 0);
 3. runs the check with `--port 2000 --out <dir>`.
@@ -27,6 +27,7 @@ Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
 | `check_camera_rig.py` | Camera poses, resolution, fov and frame rate match the rig; every stream ID arrives on `veth-r` with no sequence gaps and no lost packets |
 | `check_receiver.py` | Paced at 20 Hz real time (`--fast`: as fast as possible, a stress test). `AvtpReceiver` splits the streams: no loss, one `avtp_<camera>.ts` per camera that `ffprobe` decodes at the rig's resolution with every frame, and the decision engine gets each camera's data |
 | `check_decoding.py` | The decision engine decodes every camera at its frame rate with no errors; each decoded frame matches CARLA's image of that camera (PSNR ≥ 20 dB) and is clearly not another camera's (≥ 8 dB margin). Saves `decoded_stitched.png` |
+| `check_can_state.py` | Runs the real `CARLA_client_module.py --sync` headless: ~20 ticks per wall second (real time), THROTTLE sent on CAN moves the car, and SPEED/GNSS/IMU_COMPASS read back from CAN match CARLA's ground truth; SPEED arrives at its 50 ms cycle |
 
 Notes:
 
