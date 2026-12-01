@@ -29,6 +29,7 @@ Each check prints `PASS`/`FAIL` lines and exits non-zero on failure. Evidence
 | `check_decoding.py` | The decision engine decodes every camera at its frame rate with no errors; each decoded frame matches CARLA's image of that camera (PSNR ≥ 20 dB) and is clearly not another camera's (≥ 8 dB margin). Saves `decoded_stitched.png` |
 | `check_can_state.py` | Runs the real `CARLA_client_module.py --sync` headless: ~20 ticks per wall second (real time), THROTTLE sent on CAN moves the car, and SPEED/GNSS/IMU_COMPASS read back from CAN match CARLA's ground truth; SPEED arrives at its 50 ms cycle |
 | `check_model_control.py` | Real client module plus the vehicle controls' `KeyboardSenderControl` and `DecisionEngine` (keys simulated): with the model OFF the car stays still; **Y** engages the `cruise` model, which drives the car to its target speed through THROTTLE frames on CAN; **S** disengages it and THROTTLE on CAN returns to 0 |
+| `check_navigation.py` | Fetches the real map, locates the car only from GNSS on CAN (≤ 2 m), plans a ≥ 100 m route and moves the car along it: the target point stays ahead, every route command is announced in order and the route ends at the goal. Saves `route.png` |
 
 Notes:
 

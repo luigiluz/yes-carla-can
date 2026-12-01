@@ -75,6 +75,7 @@ class DecisionEngine:
         self._command: DriveCommand | None = None
         self._command_time = 0.0
         self._waiting_for: str | None = None
+        self._route = None                      # last RouteInfo given to the model
         self._step_ms = 0.0
         self._steps = 0
         self._reset_pending = True
@@ -171,6 +172,7 @@ class DecisionEngine:
         route = None
         if spec.needs_route:
             route = self._route_source(ego)
+            self._route = route
             if route is None:
                 self._waiting_for = "route"
                 return None
@@ -260,6 +262,7 @@ class DecisionEngine:
                 "command_age": age,
                 "step_ms": round(self._step_ms, 1),
                 "steps": self._steps,
+                "route": self._route,
             }
 
     @property

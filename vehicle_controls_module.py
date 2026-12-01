@@ -271,7 +271,8 @@ def start_avtp_receiver(interface, log_dir, video_window, decision_engine,
 def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
                          avtp=False, avtp_interface="veth-r", log_dir=None,
                          video_window=True, camera_rig=None, video_stream=None,
-                         model_name=None, model_config=None):
+                         model_name=None, model_config=None,
+                         carla_host="127.0.0.1", carla_port=2000):
     print("Starting keyboard parser loop")
     pygame.init()
     pygame.font.init()
@@ -439,6 +440,16 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
         driving_model = create_model(model_name, model_config)
         print(f"[Decision engine] driving model '{driving_model.name}' loaded; press Y to engage it")
 
+    navigator = None
+    if driving_model is not None and driving_model.spec.needs_route:
+        # The road map is the one thing fetched from the simulator (like the HD
+        # map of a navigation unit); the car's position comes from GNSS on CAN.
+        from autonomy.navigation.map_source import fetch_map
+        from autonomy.navigation.navigator import Navigator
+        map_info = fetch_map(carla_host, carla_port)
+        navigator = Navigator(map_info)
+        print(f"[Navigation] map {map_info.town} (geo-reference {map_info.lat_ref}, {map_info.lon_ref})")
+
     if avtp or driving_model is not None:
         # Decodes every camera's H.264 stream into frames and runs the driving
         # model (camera -> decision engine -> vehicle controls)
@@ -446,6 +457,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
             cameras=[c.name for c in cameras],
             model=driving_model,
             ego_source=ego_listener.snapshot if ego_listener else None,
+            route_source=navigator.route_info if navigator else None,
         )
     if avtp:
         receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine,
@@ -528,6 +540,12 @@ def model_status_line(st):
                      f" | {st['step_ms']:.0f} ms")
     else:
         line += " (Y to engage)"
+    route = st.get("route")
+    if route is not None:
+        names = {1: "LEFT", 2: "RIGHT", 3: "STRAIGHT", 4: "FOLLOW", 5: "LANE<", 6: "LANE>"}
+        fwd, right = route.target_point
+        line += (f" | {names.get(route.command, route.command)} target {fwd:.0f}m ahead {right:+.0f}m"
+                 f" | goal {route.distance_to_goal:.0f} m")
     return line
 
 
@@ -645,6 +663,17 @@ def main():
         help="Model configuration: a JSON object or the path of a JSON file",
     )
     parser.add_argument(
+        "--carla-host",
+        default="127.0.0.1",
+        help="CARLA server, used only to fetch the road map for models that need a route",
+    )
+    parser.add_argument(
+        "--carla-port",
+        type=int,
+        default=2000,
+        help="CARLA server port (default: 2000)",
+    )
+    parser.add_argument(
         "--no-video-window",
         action="store_true",
         help="Do not open the live ffplay window for the AVTP stream",
@@ -668,6 +697,8 @@ def main():
             video_stream=args.video_stream,
             model_name=args.model,
             model_config=parse_config(args.model_config),
+            carla_host=args.carla_host,
+            carla_port=args.carla_port,
         )
     except (KeyboardInterrupt, SystemExit):
         print("\nCancelled by user. Bye!")
