@@ -150,3 +150,29 @@ def test_cruise_model_holds_the_target_speed():
 def test_unknown_model_is_reported():
     with pytest.raises(ValueError, match="unknown model 'nope'.*cruise"):
         create_model("nope")
+
+
+def test_arrival_disengages_and_engage_calls_on_engage():
+    from autonomy.interfaces import RouteInfo
+    model = FakeModel()
+    model.spec = ModelSpec(cameras=(), rate_hz=100.0, needs_route=True)
+    arrived = {"now": False}
+    engages = []
+
+    def route(ego):
+        return RouteInfo(target_point=(10.0, 0.0), command=4, distance_to_goal=3.0, arrived=arrived["now"])
+
+    engine = engine_with(model, route_source=route, on_engage=lambda: engages.append(1))
+    try:
+        engine.engage()
+        assert engages == [1]
+        assert wait_for(lambda: engine.model_status["command"] is not None)
+        arrived["now"] = True
+        assert wait_for(lambda: not engine.engaged)
+        assert "goal reached" in engine.model_status["status"]
+        driver = Control(throttle=0.0)
+        assert engine.apply(driver) is driver                     # control back to the driver
+        engine.engage()
+        assert engages == [1, 1]
+    finally:
+        engine.stop()

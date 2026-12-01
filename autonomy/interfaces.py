@@ -34,6 +34,7 @@ class RouteInfo:
     command: int                           # RoadOption value: 1 left, 2 right, 3 straight, 4 lane follow, 5/6 lane change
     target_world: tuple[float, float] | None = None   # same point in world coordinates (m)
     distance_to_goal: float | None = None
+    arrived: bool = False                  # goal reached: the engine disengages the model
 
 
 @dataclass(frozen=True)

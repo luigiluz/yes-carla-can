@@ -469,6 +469,7 @@ def keyboard_parser_loop(dbc_path="data/carla.dbc", vcan_channel=None,
             model=driving_model,
             ego_source=ego_listener.snapshot if ego_listener else None,
             route_source=navigator.route_info if navigator else None,
+            on_engage=navigator.reset if navigator else None,
         )
     if avtp:
         receiver = start_avtp_receiver(avtp_interface, log_dir, video_window, decision_engine,

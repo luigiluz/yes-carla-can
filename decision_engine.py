@@ -46,14 +46,17 @@ class DecisionEngine:
     def __init__(self, cameras: list[str] | None = None, decode_video: bool = True,
                  model: DrivingModel | None = None,
                  ego_source: Callable[[], EgoState] | None = None,
-                 route_source: Callable[[EgoState], object] | None = None):
+                 route_source: Callable[[EgoState], object] | None = None,
+                 on_engage: Callable[[], None] | None = None):
         """
         ``cameras``: names of the rig's cameras, in rig order (decoders for
         other streams are created when their data first arrives).
         ``decode_video``: set False to only count the incoming video data.
         ``model``: optional driving model; ``ego_source`` returns the latest
         EgoState (e.g. ``CanStateListener.snapshot``); ``route_source(ego)``
-        returns the RouteInfo for models that need a route.
+        returns the RouteInfo for models that need a route; ``on_engage()`` is
+        called on every engage (e.g. ``Navigator.reset``: a new route from where
+        the car is now).
         """
         self._lock = threading.Lock()
         self._decode_video = decode_video
@@ -70,6 +73,7 @@ class DecisionEngine:
         self.model = model
         self._ego_source = ego_source
         self._route_source = route_source
+        self._on_engage = on_engage
         self._engaged = False
         self._status = "no model" if model is None else "OFF"
         self._command: DriveCommand | None = None
@@ -133,6 +137,8 @@ class DecisionEngine:
                 self._engaged = True
                 self._status = "ON"
                 self._reset_pending = True
+        if self._on_engage is not None:
+            self._on_engage()
         self._wake.set()
         print(f"[Decision engine] model '{self.model.name}' ENGAGED")
         return True
@@ -175,6 +181,9 @@ class DecisionEngine:
             self._route = route
             if route is None:
                 self._waiting_for = "route"
+                return None
+            if route.arrived:
+                self.disengage("goal reached")
                 return None
         self._waiting_for = None
         return Observation(cameras=frames, ego=ego, route=route)

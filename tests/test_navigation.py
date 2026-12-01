@@ -137,10 +137,11 @@ def test_same_targets_as_bench2drivezoo_route_planner():
 
 class FakePlanner:
     def __init__(self):
-        self.calls = []
+        self.calls, self.goals = [], []
 
-    def plan(self, start):
+    def plan(self, start, goal=None):
         self.calls.append(start)
+        self.goals.append(goal)
         return l_shaped_route()
 
 
@@ -154,8 +155,28 @@ def test_navigator_plans_and_replans():
     assert len(planner.calls) == 1                                # on route: no replanning
     nav.route_info(ego_at(5.0, 40.0, 90.0))                       # 40 m off the route
     assert len(planner.calls) == 2 and "off route" in nav.last_event
-    nav.route_info(ego_at(110.0, 108.0, 180.0))                   # at the goal
-    assert len(planner.calls) == 3 and "goal reached" in nav.last_event
+    assert planner.goals[-1] == l_shaped_route().goal             # replanned to the same goal
+    info = nav.route_info(ego_at(110.0, 108.0, 180.0))            # at the goal
+    assert info.arrived and nav.arrived and "goal reached" in nav.last_event
+    assert len(planner.calls) == 2                                # stops there: no new route
+
+
+def test_navigator_replans_on_reset_and_to_the_chosen_goal():
+    planner = FakePlanner()
+    nav = Navigator(MapInfo(map=None, town="test", lat_ref=LAT0, lon_ref=LON0), planner=planner)
+    nav.route_info(ego_at(0.0, 0.0, 90.0))
+    assert planner.goals == [None]                                # no goal chosen: random
+    nav.reset()                                                   # Y pressed
+    nav.route_info(ego_at(5.0, 0.0, 90.0))
+    assert len(planner.calls) == 2 and planner.calls[-1] == pytest.approx((5.0, 0.0), abs=1e-3)
+    nav.set_goal((110.0, 60.0))                                   # click on the map
+    nav.preview(ego_at(5.0, 0.0, 90.0))
+    nav.preview(ego_at(5.0, 0.0, 90.0))
+    assert planner.goals[-1] == (110.0, 60.0) and len(planner.calls) == 3   # planned once
+    nav.route_info(ego_at(6.0, 0.0, 90.0))                        # engaged: plans from here
+    assert len(planner.calls) == 4 and planner.goals[-1] == (110.0, 60.0)
+    nav.clear_goal()
+    assert nav.goal is None
 
 
 def test_route_input_drops_points_passed_beside_the_route():
