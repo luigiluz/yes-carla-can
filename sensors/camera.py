@@ -116,7 +116,7 @@ class MPEGTSStreamEncoder:
 
 class RGBCameraSensor(object):
     """
-    Dedicated front-facing RGB camera sensor.
+    RGB camera sensor streamed over AVTP, configured by a camera rig entry.
 
 
     To export every frame automatically, set ``recording = True`` on the
@@ -129,16 +129,22 @@ class RGBCameraSensor(object):
     ───────────────────────────────────────────────────────────────────────────
     """
 
-    # Resolução REAL da imagem (para o Streaming H.264/AVTP ter alta qualidade)
-    IMAGE_WIDTH = 960
-    IMAGE_HEIGHT = 400
-
-    # Resolução de EXIBIÇÃO no Pygame (pequena para não ocupar espaço na tela)
+    # Width of the picture-in-picture in the Pygame window (height keeps the
+    # camera's aspect ratio).
     DISPLAY_WIDTH = 470
-    DISPLAY_HEIGHT = 200
 
 
-    def __init__(self, parent_actor, gamma_correction=2.2, stream_id="0xAABBCCDDEEFF0001", interface="veth-s"):
+    def __init__(self, parent_actor, spec, gamma_correction=2.2, interface="veth-s"):
+        """
+        ``spec`` is a ``sensors.camera_rig.CameraSpec``: it sets the camera's
+        pose, resolution, fov, frame rate and AVTP stream ID.
+        """
+        self.spec = spec
+        self.name = spec.name
+        self.IMAGE_WIDTH = spec.width
+        self.IMAGE_HEIGHT = spec.height
+        self.DISPLAY_HEIGHT = max(2, round(self.DISPLAY_WIDTH * spec.height / spec.width))
+
         self.sensor = None
         self.surface = None          # pygame.Surface, updated each frame
         self.array = None            # numpy (H, W, 3) uint8 RGB, updated each frame
@@ -149,8 +155,10 @@ class RGBCameraSensor(object):
 
         # ── Configurações de Rede AVTP ───────────────────────────────────────
         self.interface = interface
-        self.stream_id = int(stream_id, 16)
-        self.ts_encoder = MPEGTSStreamEncoder(width=self.IMAGE_WIDTH,height=self.IMAGE_HEIGHT,fps=30,pid=0x18) # 24 muah
+        self.stream_id = spec.stream_id
+        self.ts_encoder = MPEGTSStreamEncoder(
+            width=spec.width, height=spec.height, fps=round(spec.fps), pid=0x18
+        )
 
         try:
             self.src_mac = get_if_hwaddr(self.interface)
@@ -178,23 +186,28 @@ class RGBCameraSensor(object):
 
         self._parent = parent_actor
 
-        bound_x = 0.5 + self._parent.bounding_box.extent.x
-        bound_z = 0.5 + self._parent.bounding_box.extent.z
-
         world = self._parent.get_world()
         bp = world.get_blueprint_library().find('sensor.camera.rgb')
-        bp.set_attribute('image_size_x', str(self.IMAGE_WIDTH))
-        bp.set_attribute('image_size_y', str(self.IMAGE_HEIGHT))
-        bp.set_attribute('fov', '90')
-        bp.set_attribute('sensor_tick', '0.033333')
+        bp.set_attribute('image_size_x', str(spec.width))
+        bp.set_attribute('image_size_y', str(spec.height))
+        bp.set_attribute('fov', str(spec.fov))
+        # One image every 1/fps seconds of simulation time; the H.264 encoder
+        # above is told the same rate.
+        bp.set_attribute('sensor_tick', f"{1.0 / spec.fps:.6f}")
 
         if bp.has_attribute('gamma'):
             bp.set_attribute('gamma', str(gamma_correction))
 
-        # Mount on the front hood of the vehicle, slightly elevated.
+        if spec.mount == "hood":
+            # Just in front of the hood, slightly elevated (vehicle dependent).
+            bound_x = 0.5 + self._parent.bounding_box.extent.x
+            bound_z = 0.5 + self._parent.bounding_box.extent.z
+            location = carla.Location(x=bound_x + 0.3, z=bound_z + 0.1)
+        else:
+            location = carla.Location(x=spec.x, y=spec.y, z=spec.z)
         spawn_transform = carla.Transform(
-            carla.Location(x=bound_x + 0.3, z=bound_z + 0.1),
-            carla.Rotation(pitch=0.0),
+            location,
+            carla.Rotation(roll=spec.roll, pitch=spec.pitch, yaw=spec.yaw),
         )
 
         self.sensor = world.spawn_actor(
@@ -239,13 +252,13 @@ class RGBCameraSensor(object):
         # 4. Limpar ponteiros de memória do PyGame e numpy
         self.surface = None
         self.array = None
-        print("[+] Câmera RGB desativada e socket AVTP fechado com sucesso.")
+        print(f"[+] Câmera RGB '{self.name}' desativada e socket AVTP fechado com sucesso.")
 
     def toggle_camera(self):
         """Alterna o envio de imagens via AVTP e o processamento entre ligado/desligado."""
         self.enabled = not self.enabled
         status = "LIGADA (Transmitindo AVTP)" if self.enabled else "DESLIGADA (Pausada)"
-        print(f"[*] Câmera RGB: {status}")
+        print(f"[*] Câmera RGB '{self.name}': {status}")
         
 
 
@@ -347,7 +360,7 @@ class RGBCameraSensor(object):
 
         elapsed = time.time() - self.start_time
         print(
-            f"  [TX MPEG-TS] Frame {self.frames_sent:>5}"
+            f"  [TX MPEG-TS {self.name}] Frame {self.frames_sent:>5}"
             f"  {len(ts_stream_bytes):>7} B"
             f"  {len(packets):>3} pkts"
             f"  seq {frame_num:>5}"

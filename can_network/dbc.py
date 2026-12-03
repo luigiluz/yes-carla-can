@@ -44,6 +44,7 @@ SENSOR_MESSAGES = {
     "IMU_GYRO":      (("IMU_GYRO_X_signal",  "IMU_GYRO_Y_signal",  "IMU_GYRO_Z_signal"),  "send_imu_gyro_msg"),
     "IMU_COMPASS":   (("IMU_COMPASS_signal",),                                            "send_imu_compass_msg"),
     "RADAR_TARGET":  (("RADAR_VEL_signal", "RADAR_AZI_signal", "RADAR_ALT_signal", "RADAR_DEPTH_signal"), "send_radar_target_msg"),
+    "SPEED":         (("SPEED_signal",),                                                  "send_speed_msg"),
 }
 
 # Derived constant: expected signal names per sensor message (used for DBC validation).
@@ -59,6 +60,9 @@ MESSAGE_SENDERS    = (
     {name: method for name, (_, method, _) in MESSAGES.items()       if method is not None}
     | {name: method for name, (_, method)  in SENSOR_MESSAGES.items()}
 )
+# Messages the vehicle controls module sends periodically from a carla.VehicleControl.
+# Sensor messages are sent by the CARLA client from sensor data, never from controls.
+ACTUATION_SENDERS  = {name: method for name, (_, method, _) in MESSAGES.items() if method is not None}
 
 
 def load_and_validate(dbc_path):

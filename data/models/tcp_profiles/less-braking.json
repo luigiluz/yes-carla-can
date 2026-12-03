@@ -1,0 +1,6 @@
+{
+  "_comment": "Brake only when both TCP branches agree, trajectory branch brakes only below 0.2 m/s predicted speed, and the last command is held for 0.5 s when TCP is slow (instead of coasting on the idle keyboard). Same speed as b2d.",
+  "brake_merge": "both",
+  "brake_speed": 0.2,
+  "command_timeout": 0.5
+}

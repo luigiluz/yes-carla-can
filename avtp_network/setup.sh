@@ -16,15 +16,17 @@
 # Usage:
 #   sudo bash setup.sh              # bring up the virtual network
 #   sudo bash setup.sh --capture    # bring up + start tcpdump on br0
+#   sudo bash setup.sh --capture --capture-dir <dir>   # write capture files into <dir>
 #   sudo bash setup.sh --teardown   # destroy all namespaces / interfaces
 #
 # With --capture, all AVTP frames crossing the bridge are written to a
-# timestamped .pcap file in the current directory.  The capture runs until
-# --teardown is called or the process is killed manually.
+# timestamped .pcap file in the current directory.  With --capture-dir <dir>,
+# they are written to <dir>/avtp.pcap (tcpdump output in <dir>/tcpdump.log).
+# The capture runs until --teardown is called or the process is killed manually.
 #
-# After setup, run each script inside its respective namespace, e.g.:
-#   sudo ip netns exec receiver python3 receiver.py
-#   sudo ip netns exec sender   python3 sender.py
+# 1_up_environment.sh --avtp then moves veth-s and veth-r to the host namespace:
+# the CARLA client sends the camera stream on veth-s and the vehicle controls
+# module receives it on veth-r, with br0 (switch ns) in between.
 #
 # =============================================================================
 set -euo pipefail
@@ -36,13 +38,15 @@ NS_RECEIVER="receiver"
 # ── Argument parsing ──────────────────────────────────────────────────────────
 TEARDOWN=0
 CAPTURE=0
-for arg in "$@"; do
-    case $arg in
-        --teardown) TEARDOWN=1 ;;
-        --capture)  CAPTURE=1  ;;
+CAPTURE_DIR=""
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --teardown)    TEARDOWN=1; shift ;;
+        --capture)     CAPTURE=1;  shift ;;
+        --capture-dir) CAPTURE_DIR="$2"; shift 2 ;;
         *)
-            echo "Unknown argument: $arg"
-            echo "Usage: $0 [--capture] [--teardown]"
+            echo "Unknown argument: $1"
+            echo "Usage: $0 [--capture [--capture-dir <dir>]] [--teardown]"
             exit 1
             ;;
     esac
@@ -131,11 +135,20 @@ ip -n "$NS_SWITCH" link set br0 type bridge stp_state 0
 # ── Optional packet capture ───────────────────────────────────────────────────
 CAP_FILE=""
 if [[ $CAPTURE -eq 1 ]]; then
-    CAP_FILE="avtp_capture_$(date +"%Y-%m-%d_%H:%M:%S").pcap"
+    if [[ -n "$CAPTURE_DIR" ]]; then
+        mkdir -p "$CAPTURE_DIR"
+        CAP_FILE="$(cd "$CAPTURE_DIR" && pwd)/avtp.pcap"
+        TCPDUMP_LOG="$(dirname "$CAP_FILE")/tcpdump.log"
+    else
+        CAP_FILE="$(pwd)/avtp_capture_$(date +"%Y-%m-%d_%H:%M:%S").pcap"
+        TCPDUMP_LOG="/tmp/avtp_tcpdump.log"
+    fi
     echo "[*] Starting packet capture → $CAP_FILE"
+    # -Z root: keep root privileges so tcpdump can write into user-owned folders
+    # -U: flush every packet to the file, so it can be followed live
     ip netns exec "$NS_SWITCH" \
-        tcpdump -i br0 -w "$(pwd)/$CAP_FILE" ether proto 0x22F0 \
-        > /tmp/avtp_tcpdump.log 2>&1 &
+        tcpdump -Z root -U -i br0 -w "$CAP_FILE" ether proto 0x22F0 \
+        > "$TCPDUMP_LOG" 2>&1 &
     echo $! > "$TCPDUMP_PID_FILE"
     echo "    tcpdump PID: $(cat $TCPDUMP_PID_FILE)"
 fi
@@ -151,25 +164,20 @@ echo   "║  [receiver]─veth-r──veth-r-sw─┘                           
 echo   "║                                                                  ║"
 echo   "║  Layer 2 only — no IP addresses — EtherType 0x22F0 (AVTP)        ║"
 echo   "╠══════════════════════════════════════════════════════════════════╣"
-echo   "║  Activate the virtual environment first:                         ║"
-echo   "║    source .venv/bin/activate                                     ║"
+echo   "║  Normally started by: ./1_up_environment.sh --avtp               ║"
+echo   "║  (moves veth-s / veth-r to the host; the CARLA client sends on   ║"
+echo   "║   veth-s and the vehicle controls module receives on veth-r)     ║"
 echo   "║                                                                  ║"
-echo   "║  1. Start the receiver (in one terminal):                        ║"
-echo   "║    sudo ip netns exec receiver python3 receiver.py               ║"
-echo   "║                                                                  ║"
-echo   "║  2. Start the sender (in another terminal):                      ║"
-echo   "║    sudo ip netns exec sender python3 sender.py                   ║"
-echo   "║                                                                  ║"
-echo   "║  3. Inspect traffic at the switch (optional):                    ║"
+echo   "║  Inspect traffic at the switch (optional):                       ║"
 echo   "║    sudo ip netns exec switch \                                   ║"
 echo   "║      tcpdump -i br0 -e ether proto 0x22F0                        ║"
 echo   "║                                                                  ║"
 if [[ -n "$CAP_FILE" ]]; then
 echo   "╠══════════════════════════════════════════════════════════════════╣"
 echo   "║  Capture: ON                                                     ║"
-printf "║  File   : %-55s║\n" "$CAP_FILE"
+printf "║  File   : %-55s║\n" "$(basename "$CAP_FILE")"
 echo   "║  Stop   : sudo bash setup.sh --teardown  (kills tcpdump)         ║"
-echo   "║  Open   : wireshark $CAP_FILE                                    ║"
+echo   "║  Open   : wireshark <File>  (full path printed above)            ║"
 echo   "║                                                                  ║"
 fi      
 echo   "║  Teardown:                                                       ║"

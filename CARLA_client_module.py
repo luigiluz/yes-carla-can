@@ -42,10 +42,12 @@ def game_loop(args):
     pygame.init()
     pygame.font.init()
 
-    root = tk.Tk()
-    width = root.winfo_screenwidth()
-    height = root.winfo_screenheight()
-    root.destroy()
+    try:
+        root = tk.Tk()
+        width, height = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.destroy()
+    except tk.TclError:          # no display (headless runs with SDL_VIDEODRIVER=dummy)
+        width, height = 1920, 1080
     print(f"width: {width}, height: {height}")
 
     world = None
@@ -104,11 +106,20 @@ def game_loop(args):
         else:
             sim_world.wait_for_tick()
 
+        loop_hz = 60
+        delta = sim_world.get_settings().fixed_delta_seconds
+        if args.sync and delta:
+            loop_hz = round(1.0 / delta)
+            print(f"Synchronous mode: {delta} s per tick, client loop paced at {loop_hz} Hz (real time)")
+
         clock = pygame.time.Clock()
         while True:
             if args.sync:
                 sim_world.tick()
-            clock.tick_busy_loop(60)
+            # In synchronous mode each loop advances the simulation by one fixed
+            # step, so pace the loop at 1/fixed_delta (20 Hz) to keep simulated
+            # time equal to wall-clock time (CAN timers and AVTP rely on it).
+            clock.tick_busy_loop(loop_hz)
             if controller.parse_events(client, world, clock, args.sync, can_bus):
                 return
             world.tick(clock)
@@ -116,13 +127,13 @@ def game_loop(args):
             can_display.render(display)
             # Render PiP last so it sits above all other overlays.
             
-            if world.rgb_camera_sensor is not None:
-
+            # Only the first camera of the rig is shown.
+            if world.camera_sensors:
+                pip_camera = world.camera_sensors[0]
                 disp_w, disp_h = display.get_size()
-              
-                pip_w = world.rgb_camera_sensor.DISPLAY_WIDTH
-                pip_h = world.rgb_camera_sensor.DISPLAY_HEIGHT
-                world.rgb_camera_sensor.render(
+                pip_w = pip_camera.DISPLAY_WIDTH
+                pip_h = pip_camera.DISPLAY_HEIGHT
+                pip_camera.render(
                     display, pos=(disp_w - pip_w - 10, disp_h - pip_h - 10)
                 )
             pygame.display.flip()
@@ -225,6 +236,18 @@ def main():
         default=None,
         help='CARLA map to load (e.g. "Town01", "Town10HD"). '
              'If not set, the current world is used.',
+    )
+    argparser.add_argument(
+        "--avtp",
+        action="store_true",
+        help="Stream the camera rig over the AVTP virtual network (requires the network from 1_up_environment.sh --avtp)",
+    )
+    argparser.add_argument(
+        "--camera-rig",
+        metavar="FILE",
+        default=None,
+        help="Camera rig JSON streamed with --avtp, one AVTP stream per camera "
+             "(default: data/camera_rigs/hood.json)",
     )
     args = argparser.parse_args()
 

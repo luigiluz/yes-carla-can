@@ -18,6 +18,7 @@ The platform is composed of the following modules:
 - **CAN DBC Network Configuration** — a DBC file (`data/carla.dbc`) that defines the message IDs, signal encoding, and transmission periods for the virtual network. It is the single source of truth for the CAN message schema used across all modules.
 - **CARLA Client Module** (`CARLA_client_module.py`) — connects to the CARLA simulator server, spawns the ego vehicle, and attaches the sensors used in the simulation: collision, GNSS, IMU, lane invasion, and radar.
 - **Vehicle Controls Module** (`vehicle_controls_module.py`) — captures keyboard inputs and translates them into CAN frames according to the DBC schema, publishing them onto `vcan0` to control the simulated vehicle.
+- **AVTP Camera Network** (optional, `--avtp`) — streams the ego vehicle's hood camera as H.264 over AVTP (IEEE 1722) on a virtual Ethernet network. The vehicle controls module receives it and passes it through a decision engine (`decision_engine.py`, currently a pass-through stub), forming a *camera → decision engine → vehicle controls* pipeline. See [`avtp_network/README.md`](avtp_network/README.md).
 - **Cyberattacks Module** (`cyberattacks_module.py`) — injects malicious CAN frames onto the bus. Supports Denial-of-Service (DoS) flooding and reverse-engineering-based feature spoofing (e.g. forcing hand brake or lights).
 - **Intrusion Detection Module** (`intrusion_detection_module.py`) — listens to `vcan0` in real time and applies statistical detection algorithms to identify anomalous traffic patterns and raise alerts.
 
@@ -37,11 +38,12 @@ The following section maps each of these modules to their corresponding files an
 yes-carla-can/
 │
 ├── 0_install_dependencies.sh     # Installs all system and Python dependencies
-├── 1_up_environment.sh           # Starts CARLA, vcan0, and the core modules
+├── 1_up_environment.sh           # Starts CARLA, vcan0, and the core modules (--avtp adds the camera network)
 ├── 2_down_environment.sh         # Tears down the simulation environment cleanly
 │
 ├── CARLA_client_module.py        # Connects to CARLA, spawns the ego vehicle and sensors
-├── vehicle_controls_module.py    # Translates keyboard input into CAN frames on vcan0
+├── vehicle_controls_module.py    # Translates keyboard input into CAN frames on vcan0 (+ AVTP receiver with --avtp)
+├── decision_engine.py            # Camera → decision engine → vehicle controls stage (pass-through stub)
 ├── cyberattacks_module.py        # CLI entry point for injecting attack traffic onto vcan0
 ├── intrusion_detection_module.py # CLI entry point for running IDS algorithms on vcan0
 │
@@ -51,12 +53,18 @@ yes-carla-can/
 │   ├── denial_of_service.py      #   DoS flooding attack
 │   └── reverse_engineering.py    #   Feature spoofing via reverse-engineered CAN IDs
 │
+├── avtp_network/                 # Optional AVTP (IEEE 1722) camera network, see avtp_network/README.md
+│   ├── setup.sh                  #   Virtual Ethernet network (namespaces + bridge) and packet capture
+│   ├── avtp.py                   #   AVTP MPEG-TS packet building and parsing
+│   └── receiver.py               #   AVTP stream receiver (used by the vehicle controls module)
+│
 ├── can_network/                  # CAN network abstraction layer
 │   ├── dbc.py                    #   DBC loading, validation, and message definitions
 │   └── network.py                #   SocketCAN interface (send/receive frames)
 │
 ├── defense/                      # IDS algorithm implementations
-│   └── id_time_intrusion_detection.py  # Statistical inter-arrival time detector
+│   ├── id_time_intrusion_detection.py  # Statistical inter-arrival time detector
+│   └── baselines/                #   Training log, parsed CSV and id_time statistics (default baseline)
 │
 ├── gui/                          # Graphical interface components
 │   ├── world.py                  #   CARLA world and vehicle management
@@ -68,14 +76,18 @@ yes-carla-can/
 │   └── text.py                   #   Text rendering helpers
 │
 ├── sensors/                      # CARLA sensor wrappers
+│   ├── camera.py                 #   Hood camera streamed over AVTP (--avtp only)
 │   ├── collision.py              #   Collision sensor
 │   ├── gnss.py                   #   GNSS (GPS) sensor
 │   ├── imu.py                    #   IMU sensor
+│   ├── camera_rig.py             #   Camera rig loader (data/camera_rigs/*.json)
 │   ├── lane_invasion.py          #   Lane invasion sensor
-│   └── radar.py                  #   Radar sensor
+│   ├── radar.py                  #   Radar sensor
+│   └── speed.py                  #   Vehicle speed sent as the SPEED CAN message
 │
 ├── data/                         # Network data and analysis
 │   ├── carla.dbc                 #   DBC file defining the virtual CAN network schema
+│   ├── camera_rigs/              #   Cameras streamed over AVTP (hood.json default, tcp.json)
 │   ├── can_bus_data_analyzer.py  #   Traffic analysis script
 │   └── candump_csv_parser.py     #   Parser for candump log files
 │
@@ -83,7 +95,28 @@ yes-carla-can/
 │   ├── conftest.py               #   Session fixtures (carla stub)
 │   ├── constants.py              #   Shared DBC content strings
 │   ├── test_dbc.py               #   Tests for DBC loading and validation rules
-│   └── test_network_encoding.py  #   Tests for CARLA↔CAN value encoding/decoding
+│   ├── test_network_encoding.py  #   Tests for CARLA↔CAN value encoding/decoding
+│   ├── test_avtp_receiver.py     #   Tests for AVTP packet reception and loss detection
+│   ├── test_decision_engine.py   #   Tests for the decision engine
+│   ├── test_camera_rig.py        #   Tests for camera rig loading
+│   ├── test_video_decoding.py    #   End-to-end encode → AVTP → decode tests
+│   ├── test_can_state.py         #   Tests for the ego state read from CAN
+│   ├── test_model_arbitration.py #   Tests for driver / model arbitration
+│   ├── test_navigation.py        #   Tests for geo conversion, routes and route input
+│   └── test_tcp_adapter.py       #   Tests for TCP preprocessing and control limits
+│
+├── autonomy/                     # Driving models and their inputs (used by the decision engine)
+│   ├── interfaces.py             #   Observation / DriveCommand / ModelSpec / DrivingModel contract
+│   ├── registry.py               #   --model name -> model
+│   ├── README.md                 #   Driving models, running TCP (downloads), adding a model
+│   ├── models/cruise.py          #   Reference model: hold a speed
+│   ├── models/tcp.py             #   TCP adapter (imports Bench2DriveZoo from TCP_CODE_DIR)
+│   ├── navigation/               #   map_source (fetch), route_planner (plan), route_input (model input), navigator
+│   └── inputs/                   #   video.py (decode AVTP video), can_state.py (ego state from CAN)
+│
+├── tools/verify/                 # Automated CARLA-in-the-loop checks, no sudo (see its README)
+│
+├── traffic_logs/                 # Per-run logs (run_<timestamp>/: can.log, AVTP capture and stream), git-ignored
 │
 ├── carla-0-9-15/                 # CARLA 0.9.15 simulator installation (downloaded by script)
 │
@@ -214,13 +247,18 @@ You should see an output like the following, meaning that the environment was pr
 
 ```bash
 Starting CARLA simulator...
+Logs for this run: /path/to/yes-carla-can/traffic_logs/run_20261124_101500
+AVTP disabled (use --avtp to enable the camera stream).
 Setting up virtual CAN bus...
+Setting up attacker CAN bus and can-gw bridge...
+Recording CAN traffic on vcan0 -> /path/to/yes-carla-can/traffic_logs/run_20261124_101500/can.log
 Waiting for CARLA to start...
 4.26.2-0+++UE4+Release-4.26 522 0
 Disabling core dumps.
 Starting CARLA client module...
 Starting vehicle controls module...
-Environment is up!
+Environment is completely up!
+Logs for this run: /path/to/yes-carla-can/traffic_logs/run_20261124_101500
 ```
 
 After a few seconds, the keyboard and CARLA client window will properly appear.
@@ -289,10 +327,14 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json ./1_up_environment.sh
 
 Internally, `1_up_environment.sh`:
 1. Launches the **CARLA simulator** in headless, low-quality mode (`-RenderOffScreen -quality-level=Low`) to minimise resource usage.
-2. Creates the **virtual CAN bus** (`vcan0`) using the Linux kernel `vcan` module.
-3. Waits 5 seconds for CARLA to initialise.
-4. Starts the **CARLA client module** (`CARLA_client_module.py`) — spawns the vehicle and sensors.
-5. Starts the **vehicle controls module** (`vehicle_controls_module.py`) — translates vehicle state into CAN frames and puts them on `vcan0`.
+2. Creates the **run log folder** `traffic_logs/run_<YYYYmmdd_HHMMSS>/` (see [Run logs](#run-logs)).
+3. With `--avtp` only: creates the **AVTP virtual Ethernet network** and starts capturing it.
+4. Creates the **virtual CAN bus** (`vcan0`) using the Linux kernel `vcan` module, and starts recording it with `candump` into the run folder.
+5. Waits 5 seconds for CARLA to initialise.
+6. Starts the **CARLA client module** (`CARLA_client_module.py`) — spawns the vehicle and sensors.
+7. Starts the **vehicle controls module** (`vehicle_controls_module.py`) — translates vehicle state into CAN frames and puts them on `vcan0`.
+
+Options: `--dbc <path>`, `--vcan <name>`, `--map <name>` and `--avtp` (run `./1_up_environment.sh --help` for details).
 
 To confirm the virtual CAN bus is active and producing traffic, run in a separate terminal:
 
@@ -320,7 +362,7 @@ When you are done, tear everything down cleanly:
 ./2_down_environment.sh
 ```
 
-The script stops the vehicle controls module, then the CARLA client module (waiting up to 10 seconds for a clean exit before force-killing), then the CARLA server, and finally removes `vcan0` and unloads the `vcan` kernel module.
+The script stops the vehicle controls module, then the CARLA client module (waiting up to 10 seconds for a clean exit before force-killing), then the CARLA server, then the `candump` recorder, and finally removes `vcan0` and unloads the `vcan` kernel module. If the AVTP network exists (the run used `--avtp`), it is torn down as well; otherwise it is left alone.
 
 You should see an output like the following, meaning that the environment was properly brought down:
 
@@ -334,9 +376,70 @@ Stopping CARLA simulator...
 CARLA (PID 10158 10169) stopped.
 FUnixPlatformMisc::RequestExitWithStatus
 FUnixPlatformMisc::RequestExit
+Stopping CAN recorder...
+candump (PID 10150) stopped.
 Bringing virtual CAN bus down...
+Logs for this run: /path/to/yes-carla-can/traffic_logs/run_20261124_101500
 Environment is down!
 ```
+
+### Optional: AVTP camera stream
+
+The AVTP camera network is **off by default**. To enable it:
+
+```bash
+./1_up_environment.sh --avtp
+```
+
+This streams the hood camera over AVTP (IEEE 1722) on a virtual Ethernet network. The vehicle controls module receives it, shows it in an **ffplay** window and feeds it to the decision engine, which decodes it into frames; its window also shows packet/loss counters and decoded frames per second.
+
+Several cameras can be streamed at once, one AVTP stream each, with a camera rig file. For example, the three front cameras used by the TCP driving model:
+
+```bash
+./1_up_environment.sh --avtp --camera-rig data/camera_rigs/tcp.json --video-stream left
+```
+
+`--video-stream` picks the camera shown in ffplay (default: the first of the rig). If the ffplay window does not appear, run `xhost +local:root` and start again. All details are in [`avtp_network/README.md`](avtp_network/README.md).
+
+### Optional: driving models
+
+The decision engine in the vehicle controls module can run a **driving model** that drives the car through the same CAN messages as the keyboard:
+
+```bash
+./1_up_environment.sh --model cruise --model-config '{"target_speed": 8}'
+```
+
+- Press **Y** in the vehicle controls window to engage the model; its state and last command are shown at the top of that window.
+- While the model drives, it sets throttle, steer and brake (forward gear); lights, blinkers, doors and the hand brake stay with the keyboard.
+- **Braking (S / ↓) or the hand brake (SPACE) disengages the model** (driver takeover); press Y again to re-engage it.
+- If the model stops producing commands (older than 200 ms), the keyboard's control is sent instead.
+
+Models only see the decision engine's inputs: camera frames from AVTP, the ego state read from CAN (GNSS, compass, speed, IMU) and, for models that need one, a route. The route comes from `autonomy/navigation/`, split into three steps: `map_source.py` **fetches** the road map from CARLA (read-only, the only thing taken from the simulator; `--carla-host`/`--carla-port`), `route_planner.py` **plans** a route to a random goal with CARLA's `GlobalRoutePlanner`, and `route_input.py` turns route + GNSS/compass from CAN into the model **input** (target point in the car's frame and a command such as turn left/right). `navigator.py` replans when the goal is reached or the car leaves the route, and `route_map.py` shows the route as a mini-map in the vehicle controls window (display only), where a click chooses the goal. `cruise` is a minimal reference model (holds a speed, drives straight) in `autonomy/models/cruise.py`. A new model implements `DrivingModel` from `autonomy/interfaces.py` and registers itself in `autonomy/registry.py`.
+
+### Optional: TCP drives the car
+
+[TCP](https://github.com/Thinklab-SJTU/Bench2DriveZoo) (trained for Bench2Drive) can drive the car from three front cameras streamed over AVTP, the ego state read from CAN and a route planned on the map:
+
+```bash
+export TCP_CODE_DIR=/path/to/Bench2DriveZoo   # git clone -b tcp/admlp https://github.com/Thinklab-SJTU/Bench2DriveZoo.git
+export TCP_CKPT=/path/to/tcp_b2d.ckpt          # https://huggingface.co/rethinklab/Bench2DriveZoo/resolve/main/tcp_b2d.ckpt
+./1_up_environment.sh --tcp                     # then press Y in the vehicle controls window
+```
+
+Downloads, requirements (a CUDA GPU), expected behaviour and the licence of TCP's code (CC BY-NC-ND 4.0, so it is not included in this repository) are described in [`autonomy/README.md`](autonomy/README.md).
+
+### Run logs
+
+Every run writes its logs to one folder, `traffic_logs/run_<YYYYmmdd_HHMMSS>/`, so CAN and AVTP data of the same run stay together:
+
+| File | Content | When |
+|---|---|---|
+| `can.log` | `candump` log of `vcan0` | always |
+| `avtp.pcap` | AVTP frames captured on the virtual switch | `--avtp` |
+| `tcpdump.log` | tcpdump messages | `--avtp` |
+| `avtp_<camera>.ts` | received video of each camera of the rig (play with `ffplay`) | `--avtp` |
+
+The path is printed by `1_up_environment.sh` and `2_down_environment.sh`, and the latest one is stored in `traffic_logs/.current_run`.
 
 ---
 
@@ -515,7 +618,7 @@ You can also watch the IDS output during the fuzzy attack:
 
 ## Experiment #4 — Collecting network traffic
 
-Beyond observing live traffic, another benefit of the virtual CAN bus is the ability to record traffic logs for further analysis. Using the built-in `can-utils` tooling, this is as simple as:
+Beyond observing live traffic, another benefit of the virtual CAN bus is the ability to record traffic logs for further analysis. Every run already records `vcan0` automatically into `traffic_logs/run_<timestamp>/can.log` (see [Run logs](#run-logs)). To record separately, using the built-in `can-utils` tooling, this is as simple as:
 
 ```bash
 candump -l vcan0
@@ -572,6 +675,17 @@ The platform currently supports a fixed set of messages. The DBC file must defin
 | `GEAR` | `GEAR_signal` | ✅ Yes | 200 ms | Current gear value |
 | `DOORS` | `DOORS_signal` | ❌ Optional | event-driven | Door open/close toggle |
 | `GENERAL_LIGHTS` | `GENERAL_LIGHTS_signal` | ❌ Optional | event-driven | Light state bitmask (0–255) |
+
+Sensor messages are sent by the CARLA client module from the vehicle's sensors (never by the vehicle controls module). They are optional, and the vehicle controls module reads `GNSS`, `IMU_*` and `SPEED` back as the ego state of the decision engine:
+
+| Message name | Signals | Sent | Description |
+|---|---|---|---|
+| `GNSS` | `GNSS_LAT_signal`, `GNSS_LON_signal` | every simulation tick | Latitude / longitude (1e-7 deg) |
+| `IMU_ACCEL` | `IMU_ACCEL_X/Y/Z_signal` | every simulation tick | Acceleration (m/s²) |
+| `IMU_GYRO` | `IMU_GYRO_X/Y/Z_signal` | every simulation tick | Angular velocity (deg/s) |
+| `IMU_COMPASS` | `IMU_COMPASS_signal` | every simulation tick | Heading (deg, 0 = north) |
+| `SPEED` | `SPEED_signal` | DBC period (default 50 ms) | Vehicle speed (m/s, 0.01 resolution) |
+| `COLLISION`, `LANE_INVASION`, `RADAR_TARGET` | see `data/carla.dbc` | on event | Collision intensity, lane marking type, radar detections |
 
 > Messages marked as **Required** must be present in any custom DBC file or the platform will refuse to start.
 > Messages with **event-driven** period are sent only when the value changes, not periodically.

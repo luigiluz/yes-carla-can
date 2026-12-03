@@ -167,3 +167,13 @@ def parse_mpegts_stream_packet(raw_pkt: bytes) -> Optional[bytes]:
             extracted_ts.extend(ts_pkt)
 
     return bytes(extracted_ts) if extracted_ts else None
+
+def parse_stream_id(raw_pkt: bytes) -> Optional[int]:
+    """
+    Return the 64-bit AVTP stream_id of a raw Ethernet frame, or None if the
+    frame is too short. Layout: Ethernet (14 B) + subtype/sv/version (1 B) +
+    flags (1 B) + sequence_num (1 B) + tu (1 B) + stream_id (8 B, bytes 18-25).
+    """
+    if not isinstance(raw_pkt, (bytes, bytearray)) or len(raw_pkt) < 26:
+        return None
+    return int.from_bytes(raw_pkt[18:26], "big")
